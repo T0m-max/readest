@@ -46,7 +46,7 @@ jobs:
           NEXT_PUBLIC_APP_PLATFORM: web
           NEXT_PUBLIC_SELFHOST_BUILD: 'false'
           NEXT_PUBLIC_DISABLE_UPDATER: ''
-        run: pnpm --filter @readest/readest-app test --run --maxWorkers=4 src/__tests__/services/customServerConfig.test.ts src/__tests__/services/runtimeConfig-custom-server.test.ts src/__tests__/components/ServerSettingsPanel.test.tsx src/__tests__/helpers/auth.test.ts src/__tests__/services/environment.test.ts src/__tests__/utils/supabase-storage-key.test.ts src/__tests__/services/command-registry-extended.test.ts
+        run: pnpm --filter @readest/readest-app test --run --maxWorkers=4 src/__tests__/services/customServerConfig.test.ts src/__tests__/services/runtimeConfig-custom-server.test.ts src/__tests__/components/ServerSettingsPanel.test.tsx src/__tests__/helpers/auth.test.ts src/__tests__/services/environment.test.ts src/__tests__/utils/supabase-storage-key.test.ts src/__tests__/services/command-registry-extended.test.ts src/__tests__/ai
       - name: Type check and lint
         run: pnpm lint
       - name: Validate preparation and release scripts
@@ -100,6 +100,10 @@ jobs:
       - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
         with:
           targets: ${{ matrix.targets }}
+      # Cargo checks out Turso's snapshot fixtures, which exceed MAX_PATH.
+      - name: Allow long paths in Windows dependency checkouts
+        if: runner.os == 'Windows'
+        run: git config --global core.longpaths true
       - uses: Swatinem/rust-cache@f0d9c3887740aee45f6153b24b3a6b815192ec16 # v2
         with:
           key: selfhost-${{ matrix.name }}
