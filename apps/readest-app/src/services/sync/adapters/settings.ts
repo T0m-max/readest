@@ -7,6 +7,27 @@ import { unwrap } from './helpers';
 export const SETTINGS_KIND = 'settings';
 export const SETTINGS_SCHEMA_VERSION = 1;
 
+export const AI_CREDENTIAL_PATHS = [
+  'aiSettings.aiGatewayApiKey',
+  'aiSettings.openrouterApiKey',
+] as const;
+
+// Keep hardware-specific settings (Ollama host, Reedy) on the device.
+// The OpenAI-compatible endpoint travels inside its encrypted credential.
+export const AI_SETTING_PATHS = [
+  'aiSettings.enabled',
+  'aiSettings.provider',
+  'aiSettings.ollamaModel',
+  'aiSettings.ollamaEmbeddingModel',
+  'aiSettings.aiGatewayModel',
+  'aiSettings.aiGatewayCustomModel',
+  'aiSettings.aiGatewayEmbeddingModel',
+  'aiSettings.openrouterTranslatorId',
+  'aiSettings.openrouterModel',
+  'aiSettings.openrouterEmbeddingModel',
+  ...AI_CREDENTIAL_PATHS,
+] as const;
+
 /**
  * Stable replica_id for the singleton settings row. The kind is
  * capped at maxRowsPerUser=1 server-side so this id is unique per
@@ -34,6 +55,7 @@ export const SETTINGS_REPLICA_ID = 'singleton';
  *     (see `SETTINGS_DICTIONARY_FIELDS`).
  */
 export const SETTINGS_WHITELIST = [
+  ...AI_SETTING_PATHS,
   'globalViewSettings.userStylesheet',
   'globalViewSettings.userUIStylesheet',
   // Library-scope proofread (find/replace) rules. Whole-field LWW like the
@@ -184,6 +206,7 @@ export const SETTINGS_ENCRYPTED_FIELDS = [
   'webdav.password',
   's3.accessKeyId',
   's3.secretAccessKey',
+  ...AI_CREDENTIAL_PATHS,
 ] as const;
 
 export type SettingsWhitelistKey = (typeof SETTINGS_WHITELIST)[number];
@@ -262,6 +285,29 @@ export interface SettingsRemoteRecord {
 
 /** Parse each object-valued encrypted path back from its JSON-string wire form, in place. */
 const deserializeObjectValuedPaths = (patch: Record<string, unknown>): void => {
+  const ai = patch['aiSettings'] as Record<string, unknown> | undefined;
+  if (ai && 'openrouterApiKey' in ai) {
+    const raw = ai['openrouterApiKey'];
+    delete ai['openrouterApiKey'];
+    // The two values must win or lose together. A metadata-only pull
+    // must never direct the device's existing key to another endpoint.
+    if (typeof raw === 'string') {
+      try {
+        const pair: unknown = JSON.parse(raw);
+        if (
+          Array.isArray(pair) &&
+          pair.length === 2 &&
+          typeof pair[0] === 'string' &&
+          typeof pair[1] === 'string'
+        ) {
+          ai['openrouterBaseUrl'] = pair[0];
+          ai['openrouterApiKey'] = pair[1];
+        }
+      } catch {
+        // Ignore malformed or unpaired credentials.
+      }
+    }
+  }
   for (const path of OBJECT_VALUED_ENCRYPTED_PATHS) {
     const raw = readPath(patch, path);
     if (typeof raw === 'string') {
@@ -289,6 +335,13 @@ export const settingsAdapter: ReplicaAdapter<SettingsRemoteRecord> = {
     for (const path of SETTINGS_WHITELIST) {
       const value = readPath(record.patch, path);
       if (value !== undefined) fields[path] = value;
+    }
+    const ai = record.patch.aiSettings;
+    if (ai?.openrouterApiKey !== undefined) {
+      fields['aiSettings.openrouterApiKey'] = JSON.stringify([
+        ai.openrouterBaseUrl ?? '',
+        ai.openrouterApiKey,
+      ]);
     }
     for (const path of OBJECT_VALUED_ENCRYPTED_PATHS) {
       if (!(path in fields)) continue;

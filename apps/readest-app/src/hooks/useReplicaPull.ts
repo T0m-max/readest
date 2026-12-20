@@ -44,6 +44,7 @@ import {
   publishSettingsIfChanged,
 } from '@/services/sync/replicaSettingsSync';
 import { useSettingsStore } from '@/store/settingsStore';
+import { prepareAssistantBackfill } from '@/services/sync/assistantSync';
 import { queueReplicaBinaryUpload } from '@/services/sync/replicaBinaryUpload';
 import {
   replicaPullAndApply,
@@ -387,6 +388,27 @@ const runPullForKind = async (
 ): Promise<void> => {
   const ctx = getReplicaSync();
   if (!ctx) return;
+  const pullAssistant = async <T extends ReplicaLocalRecord>(config: ReplicaPullConfig<T>) => {
+    const deps = buildReplicaPullDeps(
+      ctx.manager,
+      service,
+      envConfig,
+      config,
+      pullOpts,
+      pullOverride,
+    );
+    const pull = deps.pull;
+    let backfill: (() => Promise<void>) | undefined;
+    if (pullOpts?.since === null && (kind === 'settings' || kind === 'custom_translator')) {
+      deps.pull = async () => {
+        const rows = await pull();
+        backfill = prepareAssistantBackfill(kind, rows);
+        return rows;
+      };
+    }
+    await replicaPullAndApply(deps);
+    await backfill?.();
+  };
   switch (kind) {
     case 'bookshelf': {
       await replayBookshelfOperations(envConfig);
@@ -459,16 +481,7 @@ const runPullForKind = async (
       );
       return;
     case 'custom_translator':
-      await replicaPullAndApply(
-        buildReplicaPullDeps(
-          ctx.manager,
-          service,
-          envConfig,
-          customTranslatorPullConfig,
-          pullOpts,
-          pullOverride,
-        ),
-      );
+      await pullAssistant(customTranslatorPullConfig);
       return;
     case 'translation_prompt':
       await replicaPullAndApply(
@@ -495,17 +508,25 @@ const runPullForKind = async (
       );
       return;
     case 'settings':
-      await replicaPullAndApply(
-        buildReplicaPullDeps(
-          ctx.manager,
-          service,
-          envConfig,
-          settingsPullConfig(envConfig),
-          pullOpts,
-          pullOverride,
-        ),
-      );
+      await pullAssistant(settingsPullConfig(envConfig));
       return;
+  }
+};
+
+// A previous locked pull may already have moved the incremental cursor.
+export const refreshAssistantSync = async () => {
+  if (!autoSyncContext || !hasCurrentUser) return;
+  const { service, envConfig } = autoSyncContext;
+  for (const kind of ['settings', 'custom_translator'] as const) {
+    if (!isSyncCategoryEnabled(kind) || pullInFlight.has(kind)) continue;
+    pullInFlight.add(kind);
+    try {
+      await runPullForKind(kind, service, envConfig, { since: null });
+    } catch (err) {
+      console.warn('Assistant sync refresh failed', kind, err);
+    } finally {
+      pullInFlight.delete(kind);
+    }
   }
 };
 
@@ -765,7 +786,13 @@ export const useReplicaPull = ({
                   pulledKinds.delete(kind);
                   return;
                 }
-                await runPullForKind(kind, appService, envConfig, undefined, async () => rows);
+                await runPullForKind(
+                  kind,
+                  appService,
+                  envConfig,
+                  { since: null },
+                  async () => rows,
+                );
               } catch (err) {
                 console.warn(`replica ${kind} boot apply failed`, err);
                 pulledKinds.delete(kind);

@@ -56,6 +56,18 @@ import {
 } from '@/services/sync/cloudSyncProvider';
 
 const ENCRYPTED_PATHS: ReadonlySet<string> = new Set(SETTINGS_ENCRYPTED_FIELDS);
+const isAssistantPath = (path: string) => path.startsWith('aiSettings.');
+const ASSISTANT_KEY = 'aiSettings.openrouterApiKey';
+
+// AI defaults exist even on a brand-new device. Seed them in memory before
+// subscribing, then backfill old installations only after a full server read.
+const assistantSnapshot = (settings: Partial<SystemSettings>, path: string) =>
+  path === ASSISTANT_KEY
+    ? JSON.stringify([
+        settings.aiSettings?.openrouterBaseUrl ?? '',
+        settings.aiSettings?.openrouterApiKey ?? '',
+      ])
+    : readPath(settings, path);
 const DICTIONARY_PATHS: ReadonlySet<string> = new Set(SETTINGS_DICTIONARY_FIELDS);
 
 /**
@@ -329,6 +341,7 @@ const runPublishPass = async (settings: SystemSettings): Promise<void> => {
   const plainChanged: Record<string, unknown> = {};
   const connectionChanged: Array<{ path: string; value: unknown; hash: string }> = [];
   const encryptedChanged: Array<{ path: string; value: unknown; hash: string }> = [];
+  const assistantKeys = new Map<string, unknown>();
   let hasNewEncryptedContent = false;
 
   // Credentials meta-toggle (default OFF). When the user hasn't opted
@@ -346,6 +359,22 @@ const runPublishPass = async (settings: SystemSettings): Promise<void> => {
 
   for (const path of SETTINGS_WHITELIST) {
     const current = readPath(settings, path);
+    if (isAssistantPath(path)) {
+      if (!settings.aiSettings || !isSyncCategoryEnabled('settings')) continue;
+      const previous = lastPublishedFields.get(path);
+      const next = assistantSnapshot(settings, path);
+      if (previous === next) continue;
+      if (ENCRYPTED_PATHS.has(path)) {
+        if (!credentialsSync || current === undefined || (!current && !previous)) continue;
+        assistantKeys.set(path, next);
+        hasNewEncryptedContent = true;
+      } else {
+        // Empty string explicitly deselects a translator or custom model.
+        plainChanged[path] = current ?? '';
+        lastPublishedFields.set(path, next);
+      }
+      continue;
+    }
     if (current === undefined) continue;
     if (!dictionarySync && DICTIONARY_PATHS.has(path)) continue;
 
@@ -401,7 +430,8 @@ const runPublishPass = async (settings: SystemSettings): Promise<void> => {
   if (
     Object.keys(plainChanged).length === 0 &&
     connectionChanged.length === 0 &&
-    encryptedChanged.length === 0
+    encryptedChanged.length === 0 &&
+    !assistantKeys.size
   ) {
     return;
   }
@@ -413,7 +443,7 @@ const runPublishPass = async (settings: SystemSettings): Promise<void> => {
   // Plaintext-only changes never trigger the prompt.
   if (hasNewEncryptedContent && !cryptoSession.isUnlocked()) {
     try {
-      await ensurePassphraseUnlocked();
+      await ensurePassphraseUnlocked(assistantKeys.size ? { auto: true } : undefined);
     } catch {
       // User cancelled. We still proceed with the publish below —
       // plaintext paths sync, encrypted paths get dropped on the
@@ -434,6 +464,16 @@ const runPublishPass = async (settings: SystemSettings): Promise<void> => {
   for (const { path, value } of encryptedChanged) {
     writePath(patch, path, value);
   }
+  if (cryptoSession.isUnlocked() && isCredentialsSyncEnabled()) {
+    for (const [path, snapshot] of assistantKeys) {
+      writePath(patch, path, readPath(settings, path));
+      if (path === ASSISTANT_KEY) {
+        writePath(patch, 'aiSettings.openrouterBaseUrl', settings.aiSettings.openrouterBaseUrl);
+      }
+      lastPublishedFields.set(path, snapshot);
+    }
+  }
+  if (!Object.keys(patch).length) return;
   const record: SettingsRemoteRecord = {
     name: 'singleton',
     patch: patch as Partial<SystemSettings>,
@@ -498,7 +538,9 @@ export const applyRemoteSettings = (
   for (const path of SETTINGS_WHITELIST) {
     const v = readPath(patch, path);
     if (v === undefined) continue;
-    if (ENCRYPTED_PATHS.has(path) || CONNECTION_PATHS.has(path)) {
+    if (isAssistantPath(path)) {
+      lastPublishedFields.set(path, assistantSnapshot(patch, path));
+    } else if (ENCRYPTED_PATHS.has(path) || CONNECTION_PATHS.has(path)) {
       // Both are push-hash tracked; the stored hash mirrors the just-applied
       // plaintext so the post-save publish hook sees no diff.
       void sha256Hex(v).then((h) => setStoredEncryptedHash(path, h));
@@ -536,6 +578,7 @@ const stripDictionaryPaths = (patch: Partial<SystemSettings>): Partial<SystemSet
     if (v === undefined) continue;
     writePath(out, path, v);
   }
+  if (patch.aiSettings) out['aiSettings'] = patch.aiSettings;
   return out as Partial<SystemSettings>;
 };
 
@@ -545,6 +588,9 @@ const mergeSettings = (current: SystemSettings, patch: Partial<SystemSettings>):
   // points into a new top-level group, add the corresponding deep
   // merge here.
   const out: SystemSettings = { ...current, ...patch };
+  if (patch.aiSettings) {
+    out.aiSettings = { ...current.aiSettings, ...patch.aiSettings };
+  }
   if (patch.globalViewSettings) {
     out.globalViewSettings = { ...current.globalViewSettings, ...patch.globalViewSettings };
   }
@@ -623,6 +669,10 @@ export const initSettingsSync = (initialSettings?: SystemSettings): void => {
   if (unsubscribe) return;
   if (initialSettings) {
     for (const path of SETTINGS_WHITELIST) {
+      if (isAssistantPath(path)) {
+        lastPublishedFields.set(path, assistantSnapshot(initialSettings, path));
+        continue;
+      }
       const v = readPath(initialSettings, path);
       if (v === undefined) continue;
       // Encrypted paths and credential connection metadata both use the

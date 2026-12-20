@@ -82,7 +82,7 @@ const Reader: React.FC<{ ids?: string }> = ({ ids }) => {
   // router page wrapper) so the web pages-router entry at
   // `pages/reader/[ids].tsx` also gets the pull. Module-scoped dedup
   // means navigating between library and reader doesn't re-pull.
-  useReplicaPull({ kinds: ['dictionary', 'font', 'texture'] });
+  useReplicaPull({ kinds: ['dictionary', 'font', 'texture', 'custom_translator'] });
 
   useEffect(() => {
     mountAdditionalFonts(document);

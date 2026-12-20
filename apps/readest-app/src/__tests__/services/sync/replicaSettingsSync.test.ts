@@ -22,8 +22,9 @@ vi.mock('@/services/sync/passphraseGate', () => ({
 }));
 
 const managerFlushMock = vi.fn(async () => {});
+const manager = { flush: managerFlushMock };
 vi.mock('@/services/sync/replicaSync', () => ({
-  getReplicaSync: () => ({ manager: { flush: managerFlushMock } }),
+  getReplicaSync: () => ({ manager }),
 }));
 
 import {
@@ -38,6 +39,10 @@ import { useSettingsStore } from '@/store/settingsStore';
 import type { SystemSettings } from '@/types/settings';
 import type { EnvConfigType } from '@/services/environment';
 import type { CustomTheme } from '@/styles/themes';
+import { DEFAULT_AI_SETTINGS } from '@/services/ai/constants';
+import { prepareAssistantBackfill } from '@/services/sync/assistantSync';
+import { useCustomTranslatorStore } from '@/store/customTranslatorStore';
+import type { ReplicaRow } from '@/types/replica';
 
 const baseHighlight = {
   customThemes: [],
@@ -113,6 +118,191 @@ beforeEach(async () => {
 
 afterEach(async () => {
   await __resetSettingsSyncForTests();
+});
+
+describe('assistant sync', () => {
+  test('rotating the linked OpenAI key while locked unlocks before publishing', async () => {
+    seedAssistant();
+    enableCredentialsSync();
+    isUnlocked = false;
+    const store = useCustomTranslatorStore.getState();
+    await store.loadCustomTranslators(makeEnvConfig());
+    try {
+      store.updateTranslator('tr', { apiKey: 'replacement' });
+      await vi.waitFor(() => expect(publishMock).toHaveBeenCalled());
+      expect(ensurePassphraseMock).toHaveBeenCalledTimes(1);
+      expect(publishMock).toHaveBeenCalledWith(
+        'custom_translator',
+        expect.objectContaining({ apiKey: 'replacement' }),
+        'tr',
+        undefined,
+      );
+    } finally {
+      useCustomTranslatorStore.setState({ translators: [], loaded: false });
+    }
+  });
+  const seedAssistant = () => {
+    useSettingsStore.setState({
+      settings: makeSettings({
+        aiSettings: {
+          ...DEFAULT_AI_SETTINGS,
+          enabled: true,
+          provider: 'openrouter',
+          openrouterTranslatorId: 'tr',
+          openrouterModel: 'chat',
+          openrouterApiKey: 'direct-secret',
+        },
+        customTranslators: [
+          {
+            id: 'tr',
+            type: 'openai-compatible',
+            name: 'OpenAI',
+            model: 'chat',
+            baseUrl: 'https://api.openai.com/v1',
+            apiKey: 'translator-secret',
+            addedAt: 1,
+            updatedAt: 1,
+          },
+        ],
+      }),
+    });
+  };
+
+  test('migrates existing assistant metadata without prompting or leaking credentials on opt-out', async () => {
+    seedAssistant();
+    isUnlocked = false;
+    await prepareAssistantBackfill('settings', [])?.();
+    await prepareAssistantBackfill('custom_translator', [])?.();
+    expect(publishMock).toHaveBeenCalledTimes(1);
+    expect(publishMock.mock.calls[0]?.[1].patch.aiSettings).toMatchObject({
+      enabled: true,
+      provider: 'openrouter',
+      openrouterModel: 'chat',
+      openrouterTranslatorId: 'tr',
+    });
+    expect(JSON.stringify(publishMock.mock.calls)).not.toContain('secret');
+    expect(ensurePassphraseMock).not.toHaveBeenCalled();
+  });
+
+  test('does not replace remote credentials stripped during a locked pull', async () => {
+    seedAssistant();
+    enableCredentialsSync();
+    const row = {
+      replica_id: 'tr',
+      fields_jsonb: { apiKey: { v: 'cipher' } },
+    } as unknown as ReplicaRow;
+    const backfill = prepareAssistantBackfill('custom_translator', [row]);
+    delete row.fields_jsonb['apiKey'];
+    await backfill?.();
+    expect(publishMock).not.toHaveBeenCalled();
+  });
+
+  test('retries the selected translator after cancel and never duplicates its key in settings', async () => {
+    seedAssistant();
+    enableCredentialsSync();
+    isUnlocked = false;
+    ensurePassphraseMock.mockRejectedValueOnce(new Error('cancel'));
+    const row = { replica_id: 'tr', fields_jsonb: {} } as ReplicaRow;
+    await prepareAssistantBackfill('custom_translator', [row])?.();
+    expect(publishMock).not.toHaveBeenCalled();
+    await prepareAssistantBackfill('custom_translator', [row])?.();
+    expect(publishMock).toHaveBeenCalledWith(
+      'custom_translator',
+      expect.objectContaining({ apiKey: 'translator-secret' }),
+      'tr',
+      undefined,
+    );
+  });
+
+  test('fills a missing direct credential without overwriting a cloud model', async () => {
+    seedAssistant();
+    enableCredentialsSync();
+    const row = {
+      replica_id: 'singleton',
+      fields_jsonb: { 'aiSettings.openrouterModel': { v: 'other' } },
+    } as unknown as ReplicaRow;
+    await prepareAssistantBackfill('settings', [row])?.();
+    expect(publishMock.mock.calls[0]?.[1].patch.aiSettings).toEqual({
+      openrouterBaseUrl: DEFAULT_AI_SETTINGS.openrouterBaseUrl,
+      openrouterApiKey: 'direct-secret',
+    });
+  });
+
+  test('a device never pushes startup defaults over a configured assistant', async () => {
+    const settings = makeSettings({ aiSettings: { ...DEFAULT_AI_SETTINGS } });
+    initSettingsSync(settings);
+    await publishSettingsIfChanged(settings);
+    expect(publishMock.mock.calls.some(([, r]) => r.patch?.aiSettings)).toBe(false);
+  });
+
+  test('sends the provider and model without credentials and can remove the translator link', async () => {
+    const settings = makeSettings({
+      aiSettings: {
+        ...DEFAULT_AI_SETTINGS,
+        provider: 'openrouter',
+        enabled: true,
+        openrouterTranslatorId: 'tr',
+        openrouterModel: 'chat',
+        openrouterApiKey: 'direct-secret',
+        aiGatewayApiKey: 'gateway-secret',
+      },
+    });
+    initSettingsSync(makeSettings({ aiSettings: DEFAULT_AI_SETTINGS }));
+    await publishSettingsIfChanged(settings);
+    expect(publishMock.mock.calls[0]?.[1].patch.aiSettings).toMatchObject({
+      provider: 'openrouter',
+      enabled: true,
+      openrouterTranslatorId: 'tr',
+      openrouterModel: 'chat',
+    });
+    expect(JSON.stringify(publishMock.mock.calls)).not.toContain('secret');
+    settings.aiSettings.openrouterTranslatorId = undefined;
+    settings.aiSettings.enabled = false;
+    await publishSettingsIfChanged(settings);
+    expect(publishMock.mock.calls.at(-1)?.[1].patch.aiSettings).toMatchObject({
+      enabled: false,
+      openrouterTranslatorId: '',
+    });
+  });
+
+  test('merges remote changes without losing the device key or Reedy preferences or echoing them', async () => {
+    const settings = makeSettings({
+      aiSettings: { ...DEFAULT_AI_SETTINGS, openrouterApiKey: 'local', reedy: { enabled: true } },
+    });
+    useSettingsStore.setState({ settings });
+    initSettingsSync(settings);
+    applyRemoteSettings(makeEnvConfig(), {
+      name: 'singleton',
+      patch: {
+        aiSettings: { enabled: true, openrouterModel: 'chat' } as SystemSettings['aiSettings'],
+      },
+    });
+    await flushSettingsPublish();
+    expect(useSettingsStore.getState().settings.aiSettings).toMatchObject({
+      enabled: true,
+      openrouterModel: 'chat',
+      openrouterApiKey: 'local',
+      reedy: { enabled: true },
+    });
+    expect(publishMock.mock.calls.some(([, r]) => r.patch?.aiSettings)).toBe(false);
+  });
+
+  test('pairs changed keys with the matching endpoint and propagates an explicit clear', async () => {
+    enableCredentialsSync();
+    const settings = makeSettings({
+      aiSettings: { ...DEFAULT_AI_SETTINGS, openrouterApiKey: 'old' },
+    });
+    initSettingsSync(settings);
+    settings.aiSettings.openrouterApiKey = 'new';
+    await publishSettingsIfChanged(settings);
+    expect(publishMock.mock.calls[0]?.[1].patch.aiSettings).toMatchObject({
+      openrouterApiKey: 'new',
+      openrouterBaseUrl: DEFAULT_AI_SETTINGS.openrouterBaseUrl,
+    });
+    settings.aiSettings.openrouterApiKey = '';
+    await publishSettingsIfChanged(settings);
+    expect(publishMock.mock.calls.at(-1)?.[1].patch.aiSettings.openrouterApiKey).toBe('');
+  });
 });
 
 describe('publishSettingsIfChanged', () => {

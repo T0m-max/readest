@@ -66,6 +66,9 @@ export function SyncPassphraseSection() {
     try {
       await ensurePassphraseUnlocked({ invalidate: unlocked });
       await refreshStatus();
+      void import('@/hooks/useReplicaPull').then(({ refreshAssistantSync }) =>
+        refreshAssistantSync(),
+      );
       setMessage(_('Sync passphrase ready'));
     } catch (err) {
       setMessage(err instanceof Error ? err.message : String(err));

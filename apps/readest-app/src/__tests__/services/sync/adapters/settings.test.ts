@@ -13,6 +13,9 @@ import {
 } from '@/services/sync/adapters/settings';
 import type { FieldEnvelope, Hlc, ReplicaRow } from '@/types/replica';
 import type { SystemSettings } from '@/types/settings';
+import { DEFAULT_AI_SETTINGS } from '@/services/ai/constants';
+import { encryptPackedFields } from '@/services/sync/replicaCryptoMiddleware';
+import type { CryptoSession } from '@/libs/crypto/session';
 
 const HLC = '00000000001-00000000-dev' as Hlc;
 const env = <T>(v: T): FieldEnvelope<T> => ({ v, t: HLC, s: 'dev' });
@@ -30,6 +33,55 @@ const makeRow = (fields: Record<string, FieldEnvelope<unknown>>): ReplicaRow => 
 });
 
 describe('settingsAdapter', () => {
+  test('syncs assistant choices, encrypting the custom endpoint with its key', async () => {
+    const aiSettings = {
+      ...DEFAULT_AI_SETTINGS,
+      enabled: true,
+      provider: 'openrouter' as const,
+      openrouterModel: 'chat',
+      openrouterEmbeddingModel: 'embedding',
+      openrouterBaseUrl: 'https://model.example/v1',
+      openrouterApiKey: 'test-secret',
+      aiGatewayApiKey: 'gateway-secret',
+    };
+    const fields = settingsAdapter.pack({ name: 'singleton', patch: { aiSettings } });
+    expect(fields['aiSettings.enabled']).toBe(true);
+    expect(fields['aiSettings.openrouterModel']).toBe('chat');
+    expect(fields['aiSettings.openrouterEmbeddingModel']).toBe('embedding');
+    expect(fields['aiSettings.openrouterBaseUrl']).toBeUndefined();
+    expect(fields['aiSettings.reedy']).toBeUndefined();
+    expect(settingsAdapter.unpack(fields).patch.aiSettings).toMatchObject({
+      openrouterBaseUrl: aiSettings.openrouterBaseUrl,
+      openrouterApiKey: 'test-secret',
+      aiGatewayApiKey: 'gateway-secret',
+    });
+    const locked = { ...fields };
+    await encryptPackedFields(locked, settingsAdapter.encryptedFields, {
+      isUnlocked: () => false,
+    } as CryptoSession);
+    expect(JSON.stringify(locked)).not.toContain('secret');
+    expect(locked['aiSettings.provider']).toBe('openrouter');
+    const cipher = { c: 'sealed', s: 'salt', i: 'iv', h: 'hash', alg: 'test' };
+    await encryptPackedFields(fields, settingsAdapter.encryptedFields, {
+      isUnlocked: () => true,
+      encryptField: async () => cipher,
+    } as unknown as CryptoSession);
+    expect(fields['aiSettings.openrouterApiKey']).toEqual(cipher);
+    expect(fields['aiSettings.aiGatewayApiKey']).toEqual(cipher);
+    expect(JSON.stringify(fields)).not.toContain('secret');
+  });
+
+  test('a remote URL alone cannot redirect a locally held key', () => {
+    const row = makeRow({
+      'aiSettings.openrouterBaseUrl': env('https://other.example'),
+      'aiSettings.openrouterTranslatorId': env('translator-1'),
+      'aiSettings.openrouterApiKey': env('unpaired'),
+    });
+    expect(settingsAdapter.unpackRow(row, '')?.patch.aiSettings).toEqual({
+      openrouterTranslatorId: 'translator-1',
+    });
+  });
+
   test('kind + schemaVersion + replica id are stable', () => {
     expect(settingsAdapter.kind).toBe('settings');
     expect(settingsAdapter.schemaVersion).toBe(1);
@@ -341,7 +393,7 @@ describe('settingsAdapter', () => {
     expect(settingsAdapter.encryptedFields).toContain('bookorbit.customHeaders');
   });
 
-  test('declares encryptedFields covering kosync / bookorbit / grimmory / readwise / hardcover / webdav / s3 credentials only (not serverUrl / endpoint)', () => {
+  test('declares encryptedFields covering connection and AI credentials', () => {
     expect(settingsAdapter.encryptedFields).toEqual([
       'kosync.username',
       'kosync.userkey',
@@ -362,6 +414,8 @@ describe('settingsAdapter', () => {
       'webdav.password',
       's3.accessKeyId',
       's3.secretAccessKey',
+      'aiSettings.aiGatewayApiKey',
+      'aiSettings.openrouterApiKey',
     ]);
   });
 

@@ -162,6 +162,11 @@ export function SyncCategoriesSection({
     };
     setSettings(updated);
     void saveSettings(envConfig, updated);
+    if (next && ['settings', 'custom_translator', 'credentials'].includes(category)) {
+      void import('@/hooks/useReplicaPull').then(({ refreshAssistantSync }) =>
+        refreshAssistantSync(),
+      );
+    }
   };
 
   // A backend with Sync Custom Fonts off (#7965) doesn't sync fonts.

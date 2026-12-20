@@ -4,6 +4,11 @@ import type { CustomTranslator, TranslationPrompt } from '@/types/translation';
 import { useSettingsStore } from './settingsStore';
 import { isOnDeviceLLMSupported } from '@/services/translators/custom/onDevice';
 import { getReplicaPersistEnv } from '@/services/sync/replicaPersist';
+import { cryptoSession } from '@/libs/crypto/session';
+import { getReplicaSync } from '@/services/sync/replicaSync';
+import { ensurePassphraseUnlocked } from '@/services/sync/passphraseGate';
+import { isCredentialsSyncEnabled, isSyncCategoryEnabled } from '@/services/sync/syncCategories';
+import { canUseOpenAITranslator } from '@/services/ai/selfHosted';
 import { publishReplicaDelete, publishReplicaUpsert } from '@/services/sync/replicaPublish';
 import {
   CUSTOM_TRANSLATOR_KIND,
@@ -16,6 +21,32 @@ import {
 
 const newId = () => crypto.randomUUID();
 const newReincarnation = () => Math.random().toString(36).slice(2);
+
+const publishTranslator = async (translator: CustomTranslator, previous?: CustomTranslator) => {
+  if (
+    translator.apiKey !== previous?.apiKey &&
+    (canUseOpenAITranslator(translator) || canUseOpenAITranslator(previous)) &&
+    isSyncCategoryEnabled(CUSTOM_TRANSLATOR_KIND) &&
+    isCredentialsSyncEnabled() &&
+    !cryptoSession.isUnlocked()
+  ) {
+    const manager = getReplicaSync()?.manager;
+    if (!manager) return;
+    try {
+      await ensurePassphraseUnlocked({ auto: true });
+    } catch {
+      // The publisher still sends metadata, dropping credentials while locked.
+    }
+    if (getReplicaSync()?.manager !== manager || findCustomTranslator(translator.id) !== translator)
+      return;
+  }
+  await publishReplicaUpsert(
+    CUSTOM_TRANSLATOR_KIND,
+    translator,
+    translator.id,
+    translator.reincarnation,
+  );
+};
 
 interface SyncedEntry {
   id: string;
@@ -82,12 +113,7 @@ export const useCustomTranslatorStore = create<CustomTranslatorState>((set, get)
       reincarnation: newReincarnation(),
     };
     set((state) => ({ translators: [...state.translators, translator] }));
-    void publishReplicaUpsert(
-      CUSTOM_TRANSLATOR_KIND,
-      translator,
-      translator.id,
-      translator.reincarnation,
-    );
+    void publishTranslator(translator);
     return translator;
   },
 
@@ -96,7 +122,7 @@ export const useCustomTranslatorStore = create<CustomTranslatorState>((set, get)
     if (!old) return;
     const translator = { ...old, ...patch, updatedAt: Date.now() };
     set((state) => ({ translators: replace(state.translators, translator) }));
-    void publishReplicaUpsert(CUSTOM_TRANSLATOR_KIND, translator, id, translator.reincarnation);
+    void publishTranslator(translator, old);
   },
 
   removeTranslator: (id) => {
