@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import { AIConversation, AIMessage } from '@/services/ai/types';
 import { aiStore } from '@/services/ai/storage/aiStore';
+import { notifyAIChange } from '@/services/ai/bookSyncRuntime';
 
 interface AIChatState {
   activeConversationId: string | null;
@@ -11,8 +12,10 @@ interface AIChatState {
   currentBookHash: string | null;
 
   loadConversations: (bookHash: string) => Promise<void>;
+  refreshHistory: (bookHash: string) => Promise<void>;
+  startNotebookChat: (bookHash: string, title: string) => Promise<string>;
   setActiveConversation: (id: string | null) => Promise<void>;
-  createConversation: (bookHash: string, title: string) => Promise<string>;
+  createConversation: (bookHash: string, title: string, activate?: boolean) => Promise<string>;
   addMessage: (message: Omit<AIMessage, 'id' | 'createdAt'>) => Promise<void>;
   deleteConversation: (id: string) => Promise<void>;
   renameConversation: (id: string, title: string) => Promise<void>;
@@ -31,6 +34,21 @@ export const useAIChatStore = create<AIChatState>((set, get) => ({
   messages: [],
   isLoadingHistory: false,
   currentBookHash: null,
+
+  refreshHistory: async (bookHash) => {
+    if (get().currentBookHash !== bookHash) return;
+    const conversations = await aiStore.getConversations(bookHash, true);
+    if (get().currentBookHash !== bookHash) return;
+    const visible = conversations.filter((c) => !c.deleted);
+    const active = get().activeConversationId;
+    if (
+      active &&
+      get().activeConversationBookHash === bookHash &&
+      !visible.some((c) => c.id === active)
+    )
+      get().clearActiveConversation();
+    set({ conversations: visible });
+  },
 
   loadConversations: async (bookHash: string) => {
     if (get().currentBookHash === bookHash && get().conversations.length > 0) {
@@ -76,7 +94,8 @@ export const useAIChatStore = create<AIChatState>((set, get) => ({
     }
   },
 
-  createConversation: async (bookHash: string, title: string) => {
+  startNotebookChat: (bookHash, title) => get().createConversation(bookHash, title, false),
+  createConversation: async (bookHash: string, title: string, activate = true) => {
     const id = generateId();
     const now = Date.now();
     const conversation: AIConversation = {
@@ -90,11 +109,12 @@ export const useAIChatStore = create<AIChatState>((set, get) => ({
     const conversations = await aiStore.getConversations(bookHash);
     set({
       conversations,
-      activeConversationId: id,
-      activeConversationBookHash: bookHash,
-      messages: [],
+      ...(activate
+        ? { activeConversationId: id, activeConversationBookHash: bookHash, messages: [] }
+        : {}),
       currentBookHash: bookHash,
     });
+    if (activate) notifyAIChange(bookHash);
     return id;
   },
 
@@ -109,15 +129,17 @@ export const useAIChatStore = create<AIChatState>((set, get) => ({
 
     // update conversation updatedAt
     const { activeConversationId, currentBookHash } = get();
-    if (activeConversationId && currentBookHash) {
+    if (currentBookHash) {
       const conversations = get().conversations;
-      const conv = conversations.find((c) => c.id === activeConversationId);
+      const conv = conversations.find((c) => c.id === message.conversationId);
       if (conv) {
         conv.updatedAt = Date.now();
         await aiStore.saveConversation(conv);
+        notifyAIChange(conv.bookHash);
       }
     }
 
+    if (activeConversationId && activeConversationId !== message.conversationId) return;
     set((state) => ({
       messages: [...state.messages, fullMessage],
     }));
@@ -128,6 +150,7 @@ export const useAIChatStore = create<AIChatState>((set, get) => ({
     await aiStore.deleteConversation(id);
 
     if (currentBookHash) {
+      notifyAIChange(currentBookHash);
       const conversations = await aiStore.getConversations(currentBookHash);
       set({
         conversations,
@@ -143,6 +166,7 @@ export const useAIChatStore = create<AIChatState>((set, get) => ({
     await aiStore.updateConversationTitle(id, title);
 
     if (currentBookHash) {
+      notifyAIChange(currentBookHash);
       const conversations = await aiStore.getConversations(currentBookHash);
       set({ conversations });
     }

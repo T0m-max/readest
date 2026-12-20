@@ -217,8 +217,170 @@ vi.stubGlobal('indexedDB', mockIDB);
 
 import type { TextChunk } from '@/services/ai/types';
 import { aiStore } from '@/services/ai/storage/aiStore';
+import { syncAIData } from '@/services/ai/bookSync';
+import type { BookDataDestination } from '@/services/sync/bookData/types';
+
+describe('AI book data', () => {
+  const book = 'testbook';
+  const files = new Map<string, ArrayBuffer>();
+  const dest: BookDataDestination = {
+    id: 'readest',
+    list: async () => new Set(files.keys()),
+    write: async (hash, kind, name, body) => {
+      expect(hash).toBe(book);
+      expect(kind).toBe('ai');
+      files.set(name, body as ArrayBuffer);
+    },
+    read: async (_hash, _kind, name) => files.get(name) ?? null,
+  };
+  const sync = (model = 'embed') => syncAIData(book, model, dest);
+  const reset = async () => {
+    await aiStore.clearBook(book);
+    await aiStore.clearBookConversations(book);
+  };
+  const seed = async () => {
+    await aiStore.saveChunks([
+      {
+        id: book + '-0-0',
+        bookHash: book,
+        sectionIndex: 0,
+        chapterTitle: 'one',
+        pageNumber: 1,
+        text: 'words',
+        embedding: [0.25, 0.5],
+      },
+    ]);
+    await aiStore.saveMeta({
+      bookHash: book,
+      embeddingModel: 'embed',
+      lastUpdated: 10,
+      totalChunks: 1,
+      totalSections: 1,
+      bookTitle: 'Test',
+      authorName: 'An author',
+    });
+    await aiStore.saveConversation({
+      id: 'abc',
+      bookHash: book,
+      title: 'Question',
+      createdAt: 1,
+      updatedAt: 2,
+    });
+    await aiStore.saveMessage({
+      id: 'q',
+      conversationId: 'abc',
+      role: 'user',
+      content: 'why?',
+      createdAt: 2,
+    });
+  };
+  beforeEach(async () => {
+    files.clear();
+    await reset();
+    await seed();
+  });
+
+  test('moves the index and chats to a clean device, then skips existing files', async () => {
+    await sync();
+    expect(files.size).toBeGreaterThan(1);
+    await reset();
+    await sync();
+    expect(await aiStore.isIndexed(book)).toBe(true);
+    expect((await aiStore.getChunks(book))[0]?.embedding).toEqual([0.25, 0.5]);
+    expect((await aiStore.getMessages('abc'))[0]?.content).toBe('why?');
+    const read = vi.spyOn(dest, 'read'),
+      write = vi.spyOn(dest, 'write');
+    await sync();
+    expect(read).not.toHaveBeenCalled();
+    expect(write).not.toHaveBeenCalled();
+    vi.restoreAllMocks();
+  });
+  test('updates an older index and removes chunks not in its replacement', async () => {
+    await sync();
+    const old = await aiStore.getMeta(book);
+    await aiStore.saveMeta({ ...old!, lastUpdated: 1, totalChunks: 2 });
+    await aiStore.saveChunks([{ ...(await aiStore.getChunks(book))[0]!, id: book + '-0-9' }]);
+    await sync();
+    expect((await aiStore.getMeta(book))?.lastUpdated).toBe(10);
+    await aiStore.recoverFromError();
+    expect((await aiStore.getChunks(book)).map((c) => c.id)).toEqual([book + '-0-0']);
+  });
+
+  test('ignores incompatible or damaged vectors without losing history', async () => {
+    await sync();
+    await reset();
+    await sync('other');
+    expect(await aiStore.isIndexed(book)).toBe(false);
+    expect(await aiStore.getConversations(book)).toHaveLength(1);
+    for (const [name, data] of files)
+      if (name.endsWith('.bin')) new Uint8Array(data)[data.byteLength - 1] = 255;
+    await sync();
+    expect(await aiStore.isIndexed(book)).toBe(false);
+  });
+  test('never sends AI data when the destination does not have this book', async () => {
+    await syncAIData(book, 'embed', { ...dest, list: async () => null });
+    expect(files.size).toBe(0);
+  });
+  test('removes obsolete message files after publishing the deletion marker', async () => {
+    await sync();
+    await aiStore.deleteConversation('abc');
+    await syncAIData(book, 'embed', {
+      ...dest,
+      remove: async (_book, _folder, name) => {
+        expect(files.has('removed.abc.json')).toBe(true);
+        files.delete(name);
+      },
+    });
+    expect([...files.keys()].filter((k) => k.endsWith('.json'))).toEqual(['removed.abc.json']);
+  });
+  test('merges two offline replies, a rename and a deletion without reappearing', async () => {
+    await sync();
+    await aiStore.updateConversationTitle('abc', 'New name');
+    await aiStore.saveMessage({
+      id: 'a',
+      conversationId: 'abc',
+      role: 'assistant',
+      content: 'one',
+      createdAt: 3,
+    });
+    await sync();
+    await reset();
+    await seed();
+    await aiStore.saveMessage({
+      id: 'b',
+      conversationId: 'abc',
+      role: 'assistant',
+      content: 'two',
+      createdAt: 4,
+    });
+    await sync();
+    expect((await aiStore.getMessages('abc')).map((m) => m.id)).toEqual(['q', 'a', 'b']);
+    expect((await aiStore.getConversations(book))[0]?.title).toBe('New name');
+    await aiStore.deleteConversation('abc');
+    await sync();
+    await reset();
+    await seed();
+    await sync();
+    expect(await aiStore.getConversations(book)).toEqual([]);
+    expect(await aiStore.getMessages('abc')).toEqual([]);
+  });
+});
 
 describe('AI Store', () => {
+  test('deleted conversations stay hidden but retain a sync tombstone without the title', async () => {
+    await aiStore.saveConversation({
+      id: 'removed',
+      bookHash: 'history',
+      title: 'secret',
+      createdAt: 1,
+      updatedAt: 1,
+    });
+    await aiStore.deleteConversation('removed');
+    expect(await aiStore.getConversations('history')).toEqual([]);
+    expect(await aiStore.getConversations('history', true)).toEqual([
+      expect.objectContaining({ id: 'removed', title: '', deleted: true }),
+    ]);
+  });
   describe('cosineSimilarity', () => {
     // inline implementation for testing since it's private
     const cosineSimilarity = (a: number[], b: number[]): number => {

@@ -15,6 +15,7 @@ import { useBookDataStore } from '@/store/bookDataStore';
 import { useReaderStore } from '@/store/readerStore';
 import { useBookProgress } from '@/store/readerProgressStore';
 import { useAIChatStore } from '@/store/aiChatStore';
+import { syncAssistantBook } from '@/services/ai/bookSyncRuntime';
 import { aiLogger, createTauriAdapter } from '@/services/ai';
 import {
   LegacyIdbBackend,
@@ -106,6 +107,7 @@ const AIAssistantChat = ({
     currentBookHash,
     messages: storedMessages,
     addMessage,
+    startNotebookChat,
     isLoadingHistory,
     clearActiveConversation,
   } = useAIChatStore();
@@ -158,9 +160,12 @@ const AIAssistantChat = ({
     return createTauriAdapter(() => optionsRef.current);
   }, []);
 
+  const implicit = useRef<Promise<string> | undefined>(undefined);
   // Create history adapter to load/persist messages
   const historyAdapter = useMemo<ThreadHistoryAdapter | undefined>(() => {
-    if (!scopedConversationId) return undefined;
+    // A direct notebook question used to have no history adapter. Lazily
+    // persist its thread without switching the runtime mid-response.
+    if (!scopedConversationId && !startNotebookChat) return undefined;
 
     return {
       async load() {
@@ -173,7 +178,7 @@ const AIAssistantChat = ({
         // item is ExportedMessageRepositoryItem - access the actual message via .message
         const msg = item.message;
         // Persist new messages to our store
-        if (scopedConversationId && msg.role !== 'system') {
+        if (msg.role !== 'system') {
           const textContent = msg.content
             .filter(
               (part): part is { type: 'text'; text: string } =>
@@ -183,8 +188,11 @@ const AIAssistantChat = ({
             .join('\n');
 
           if (textContent) {
+            const conversationId =
+              scopedConversationId ??
+              (await (implicit.current ??= startNotebookChat(bookHash, textContent)));
             await addMessage({
-              conversationId: scopedConversationId,
+              conversationId,
               role: msg.role as 'user' | 'assistant',
               content: textContent,
             });
@@ -192,12 +200,15 @@ const AIAssistantChat = ({
         }
       },
     };
-  }, [scopedConversationId, scopedMessages, addMessage]);
+  }, [scopedConversationId, scopedMessages, addMessage, bookHash, startNotebookChat]);
 
   return (
     <AIAssistantWithRuntime
       adapter={adapter}
       historyAdapter={historyAdapter}
+      resetImplicit={() => {
+        implicit.current = undefined;
+      }}
       onResetIndex={onResetIndex}
       isLoadingHistory={scopedLoadingHistory}
       // A saved chat with no messages yet shows the empty state and its message box.
@@ -212,6 +223,7 @@ const AIAssistantChat = ({
 };
 
 const AIAssistantWithRuntime = ({
+  resetImplicit,
   adapter,
   historyAdapter,
   onResetIndex,
@@ -222,6 +234,7 @@ const AIAssistantWithRuntime = ({
   onSourceClick,
 }: {
   adapter: NonNullable<ReturnType<typeof createTauriAdapter>>;
+  resetImplicit: () => void;
   historyAdapter?: ThreadHistoryAdapter;
   onResetIndex: () => void;
   isLoadingHistory: boolean;
@@ -239,6 +252,7 @@ const AIAssistantWithRuntime = ({
   return (
     <AssistantRuntimeProvider runtime={runtime}>
       <ThreadWrapper
+        resetImplicit={resetImplicit}
         onResetIndex={onResetIndex}
         isLoadingHistory={isLoadingHistory}
         hasActiveConversation={hasActiveConversation}
@@ -251,6 +265,7 @@ const AIAssistantWithRuntime = ({
 };
 
 const ThreadWrapper = ({
+  resetImplicit,
   onResetIndex,
   isLoadingHistory,
   hasActiveConversation,
@@ -258,6 +273,7 @@ const ThreadWrapper = ({
   currentTurnId,
   onSourceClick,
 }: {
+  resetImplicit: () => void;
   onResetIndex: () => void;
   isLoadingHistory: boolean;
   hasActiveConversation: boolean;
@@ -283,11 +299,12 @@ const ThreadWrapper = ({
   }, [currentTurnId, sourceStore]);
 
   const handleClear = useCallback(() => {
+    resetImplicit();
     sourceStore.clear();
     setSources([]);
     setActiveConversation(null);
     assistantRuntime.switchToNewThread();
-  }, [assistantRuntime, setActiveConversation, sourceStore]);
+  }, [assistantRuntime, setActiveConversation, sourceStore, resetImplicit]);
 
   return (
     <Thread
@@ -366,17 +383,30 @@ const LegacyAIAssistant = ({ bookKey }: AIAssistantProps) => {
 
   // check if book is indexed on mount
   useEffect(() => {
-    if (bookHash && backend) {
-      backend.isIndexed(bookHash).then((result) => {
-        setIndexed(result);
-        setIsLoading(false);
-      });
-    } else if (!backend) {
+    if (!bookHash || !backend) {
       setIsLoading(false);
-    } else {
-      setIsLoading(false);
+      return;
     }
-  }, [bookHash, backend]);
+    let current = true;
+    const check = async () => {
+      let result = await backend.isIndexed(bookHash);
+      if (!result && appService && backend.kind === 'legacy-idb') {
+        await syncAssistantBook(appService, bookHash);
+        result = await backend.isIndexed(bookHash);
+      }
+      if (current) setIndexed(result);
+    };
+    void check()
+      .catch(() => {
+        if (current) setIndexed(false);
+      })
+      .finally(() => {
+        if (current) setIsLoading(false);
+      });
+    return () => {
+      current = false;
+    };
+  }, [bookHash, backend, appService]);
 
   const handleIndex = useCallback(async () => {
     if (!bookData?.bookDoc || !aiSettings || !backend) return;

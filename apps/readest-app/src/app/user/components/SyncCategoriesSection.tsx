@@ -58,7 +58,9 @@ const useCategoryCopy = (): Record<SyncCategory, CategoryCopy> => {
     },
     book_data: {
       title: _('Book Data'),
-      description: _('Downloaded read-aloud audio, translations and X-Ray'),
+      description: _(
+        'Downloaded read-aloud audio, translations, X-Ray, AI indexes and chat history',
+      ),
     },
     dictionary: {
       title: _('Dictionaries'),

@@ -19,6 +19,8 @@ export interface BookDataDestination {
   list(bookHash: string, kind: string): Promise<Set<string> | null>;
   /** A file's bytes, or null when it is missing or unreadable. */
   read(bookHash: string, kind: string, name: string): Promise<ArrayBuffer | null>;
+  /** Remove obsolete chat files once a deletion marker is safely stored. */
+  remove?(bookHash: string, kind: string, name: string): Promise<void>;
   /** Upload one file. Throws on failure (quota, network, auth). */
   write(
     bookHash: string,

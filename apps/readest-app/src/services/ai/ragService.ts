@@ -1,6 +1,7 @@
 import { embed, embedMany } from 'ai';
 import { checkBookIndexAbort, runBookIndex, withRequestSignal } from './bookIndexJobs';
 import { aiStore } from './storage/aiStore';
+import { embeddingName, notifyAIChange } from './bookSyncRuntime';
 import { chunkSection, extractTextFromDocument } from './utils/chunker';
 import { withRetryAndTimeout, AI_TIMEOUTS, AI_RETRY_CONFIGS } from './utils/retry';
 import { getAIProvider } from './providers';
@@ -135,12 +136,7 @@ async function indexBookInternal(
     }
 
     onProgress?.({ current: 0, total: allChunks.length, phase: 'embedding' });
-    const embeddingModelName =
-      settings.provider === 'ollama'
-        ? settings.ollamaEmbeddingModel
-        : settings.provider === 'openrouter'
-          ? settings.openrouterEmbeddingModel || 'text-embedding-3-small'
-          : settings.aiGatewayEmbeddingModel || 'text-embedding-3-small';
+    const embeddingModelName = embeddingName(settings);
     aiLogger.embedding.start(embeddingModelName, allChunks.length);
 
     const texts = allChunks.map((c) => c.text);
@@ -192,6 +188,7 @@ async function indexBookInternal(
     };
     aiLogger.store.saveMeta(meta);
     await aiStore.saveMeta(meta);
+    notifyAIChange(bookHash);
 
     onProgress?.({ current: 2, total: 2, phase: 'indexing' });
     aiLogger.rag.indexComplete(bookHash, allChunks.length, Date.now() - startTime);

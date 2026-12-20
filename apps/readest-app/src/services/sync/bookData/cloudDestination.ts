@@ -20,6 +20,9 @@ export const createReadestCloudDestination = (appService: AppService): BookDataD
 
   return {
     id: 'readest',
+    async remove(bookHash, kind, name) {
+      await deleteCloudFile(cloudPathOf(bookHash, kind, name));
+    },
     // One listing of all the book's files. Null when the book file itself is
     // not in Readest Cloud: `uploadedAt` is also set for a book that only a
     // file-sync backend holds (#5084). Throws on a failed listing, so push

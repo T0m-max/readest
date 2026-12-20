@@ -37,6 +37,7 @@ import { saveBookMetadataEdit } from '@/services/bookMetadataEdit';
 import { BookDetailModal } from '@/components/metadata';
 import ShareBookDialog from '@/app/library/components/ShareBookDialog';
 import { useAuth } from '@/context/AuthContext';
+import { onAIChange, syncAssistantBook } from '@/services/ai/bookSyncRuntime';
 import { useNotebookDocumentStore } from '@/store/notebookDocumentStore';
 import { canTransitionWithNotebookRecovery } from '../services/notebookDocumentCoordinator';
 import {
@@ -103,6 +104,31 @@ const ReaderContent: React.FC<{ ids?: string; settings: SystemSettings }> = ({ i
     cfi: string | null;
   } | null>(null);
   const { user } = useAuth();
+  useEffect(() => {
+    if (!appService || !user || !settings.aiSettings?.enabled) return;
+    const books = new Set((bookKeys ?? []).map((key) => key.split('-')[0]!).filter(Boolean));
+    const pull = () => {
+      if (!document.hidden) for (const hash of books) void syncAssistantBook(appService, hash);
+    };
+    for (const hash of books) void syncAssistantBook(appService, hash);
+    const unsubscribe = onAIChange((hash) => {
+      if (books.has(hash)) void syncAssistantBook(appService, hash, true);
+    });
+    window.addEventListener('online', pull);
+    document.addEventListener('visibilitychange', pull);
+    return () => {
+      unsubscribe();
+      window.removeEventListener('online', pull);
+      document.removeEventListener('visibilitychange', pull);
+    };
+  }, [
+    bookKeys,
+    appService,
+    user?.id,
+    settings.aiSettings?.enabled,
+    settings.syncCategories?.book_data,
+    settings.syncCategories?.book,
+  ]);
   const isInitiating = useRef(false);
   const [loading, setLoading] = useState(false);
   const [errorLoading, setErrorLoading] = useState(false);

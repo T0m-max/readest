@@ -171,7 +171,11 @@ class AIStore {
     });
   }
 
-  async saveBM25Index(bookHash: string, chunks: TextChunk[]): Promise<void> {
+  async saveBM25Index(
+    bookHash: string,
+    chunks: TextChunk[],
+    restore?: BookIndexMeta,
+  ): Promise<void> {
     const index = lunr(function (this: lunr.Builder) {
       this.ref('id');
       this.field('text');
@@ -183,12 +187,34 @@ class AIStore {
     });
     const db = await this.openDB();
     return new Promise((resolve, reject) => {
-      const tx = db.transaction(BM25_STORE, 'readwrite');
+      // Restore downloaded vectors, rebuilt text index and ready flag atomically.
+      const tx = db.transaction(
+        restore ? [BM25_STORE, CHUNKS_STORE, META_STORE] : BM25_STORE,
+        'readwrite',
+      );
+      if (restore) {
+        const target = tx.objectStore(CHUNKS_STORE);
+        const ids = new Set(chunks.map((c) => c.id));
+        const cursor = target.index('bookHash').openCursor(bookHash);
+        cursor.onsuccess = () => {
+          const row = cursor.result;
+          if (!row) return;
+          if (!ids.has(row.value.id)) row.delete();
+          row.continue();
+        };
+        for (const chunk of chunks) target.put(chunk);
+        tx.objectStore(META_STORE).put(restore);
+      }
       tx.objectStore(BM25_STORE).put({ bookHash, serialized: JSON.stringify(index) });
       tx.oncomplete = () => {
         this.indexCache.set(bookHash, index);
+        if (restore) {
+          this.chunkCache.set(bookHash, chunks);
+          this.metaCache.set(bookHash, restore);
+        }
         resolve();
       };
+      tx.onabort = () => reject(tx.error ?? new Error('Index restore aborted'));
       tx.onerror = () => {
         aiLogger.store.error('saveBM25Index', tx.error?.message || 'TX error');
         reject(tx.error);
@@ -329,14 +355,31 @@ class AIStore {
 
   // conversation persistence methods
 
-  async saveConversation(conversation: AIConversation): Promise<void> {
+  async saveConversation(conversation: AIConversation): Promise<boolean> {
     const db = await this.openDB();
     return new Promise((resolve, reject) => {
       const tx = db.transaction(CONVERSATIONS_STORE, 'readwrite');
-      tx.objectStore(CONVERSATIONS_STORE).put(conversation);
+      const store = tx.objectStore(CONVERSATIONS_STORE);
+      let savedHere = false;
+      const req = store.get(conversation.id);
+      req.onsuccess = () => {
+        const saved = req.result as AIConversation | undefined;
+        if (saved?.deleted || (saved && saved.bookHash !== conversation.bookHash)) return;
+        const latest =
+          saved &&
+          (saved.titleUpdatedAt ?? saved.createdAt) >
+            (conversation.titleUpdatedAt ?? conversation.createdAt)
+            ? saved
+            : conversation;
+        store.put({
+          ...latest,
+          updatedAt: Math.max(saved?.updatedAt ?? 0, conversation.updatedAt),
+        });
+        savedHere = true;
+      };
       tx.oncomplete = () => {
         this.conversationCache.delete(conversation.bookHash);
-        resolve();
+        resolve(savedHere);
       };
       tx.onerror = () => {
         aiLogger.store.error('saveConversation', tx.error?.message || 'TX error');
@@ -345,8 +388,8 @@ class AIStore {
     });
   }
 
-  async getConversations(bookHash: string): Promise<AIConversation[]> {
-    if (this.conversationCache.has(bookHash)) {
+  async getConversations(bookHash: string, includeDeleted = false): Promise<AIConversation[]> {
+    if (!includeDeleted && this.conversationCache.has(bookHash)) {
       return this.conversationCache.get(bookHash)!;
     }
     const db = await this.openDB();
@@ -360,29 +403,41 @@ class AIStore {
         const conversations = (req.result as AIConversation[]).sort(
           (a, b) => b.updatedAt - a.updatedAt,
         );
-        this.conversationCache.set(bookHash, conversations);
-        resolve(conversations);
+        const visible = conversations.filter((c) => !c.deleted);
+        this.conversationCache.set(bookHash, visible);
+        resolve(includeDeleted ? conversations : visible);
       };
       req.onerror = () => reject(req.error);
     });
   }
 
-  async deleteConversation(id: string): Promise<void> {
+  async deleteConversation(id: string, bookHash?: string): Promise<void> {
     const db = await this.openDB();
     return new Promise((resolve, reject) => {
       const tx = db.transaction([CONVERSATIONS_STORE, MESSAGES_STORE], 'readwrite');
 
-      // delete conversation
-      tx.objectStore(CONVERSATIONS_STORE).delete(id);
-
-      // delete all messages for this conversation
-      const cursor = tx.objectStore(MESSAGES_STORE).index('conversationId').openCursor(id);
-      cursor.onsuccess = (e) => {
-        const c = (e.target as IDBRequest<IDBCursorWithValue>).result;
-        if (c) {
-          c.delete();
-          c.continue();
-        }
+      // Keep only a deletion marker so an offline device cannot bring the chat back.
+      const store = tx.objectStore(CONVERSATIONS_STORE);
+      const req = store.get(id);
+      req.onsuccess = () => {
+        const old = req.result as AIConversation | undefined;
+        if (!old || (bookHash && old.bookHash !== bookHash)) return;
+        store.put({
+          id,
+          bookHash: old.bookHash,
+          title: '',
+          createdAt: old.createdAt,
+          updatedAt: Date.now(),
+          deleted: true,
+        });
+        const cursor = tx.objectStore(MESSAGES_STORE).index('conversationId').openCursor(id);
+        cursor.onsuccess = (e) => {
+          const c = (e.target as IDBRequest<IDBCursorWithValue>).result;
+          if (c) {
+            c.delete();
+            c.continue();
+          }
+        };
       };
 
       tx.oncomplete = () => {
@@ -447,9 +502,10 @@ class AIStore {
       const req = store.get(id);
       req.onsuccess = () => {
         const conversation = req.result as AIConversation | undefined;
-        if (conversation) {
+        if (conversation && !conversation.deleted) {
           conversation.title = title;
-          conversation.updatedAt = Date.now();
+          conversation.updatedAt = Math.max(Date.now(), conversation.updatedAt + 1);
+          conversation.titleUpdatedAt = conversation.updatedAt;
           store.put(conversation);
         }
       };
@@ -464,11 +520,24 @@ class AIStore {
     });
   }
 
-  async saveMessage(message: AIMessage): Promise<void> {
+  async saveMessage(message: AIMessage, bookHash?: string): Promise<void> {
     const db = await this.openDB();
     return new Promise((resolve, reject) => {
-      const tx = db.transaction(MESSAGES_STORE, 'readwrite');
-      tx.objectStore(MESSAGES_STORE).put(message);
+      const tx = db.transaction([MESSAGES_STORE, CONVERSATIONS_STORE], 'readwrite');
+      const parent = tx.objectStore(CONVERSATIONS_STORE).get(message.conversationId);
+      parent.onsuccess = () => {
+        if (
+          !parent.result ||
+          parent.result.deleted ||
+          (bookHash && parent.result.bookHash !== bookHash)
+        )
+          return;
+        const messages = tx.objectStore(MESSAGES_STORE);
+        const existing = messages.get(message.id);
+        existing.onsuccess = () => {
+          if (!existing.result) messages.put(message);
+        };
+      };
       tx.oncomplete = () => resolve();
       tx.onerror = () => {
         aiLogger.store.error('saveMessage', tx.error?.message || 'TX error');
