@@ -25,12 +25,17 @@ export const footerInfoVisible = (viewSettings: ViewSettings): boolean =>
 /**
  * Whether the footer occupies the bottom edge of the page (its marginBottomPx
  * strip), so overlays anchored there must sit above it. In vertical books the
- * footer is a side column instead.
+ * footer is a side column instead, and over the pages of a vertically scrolled
+ * fixed-layout book it hides (isPageOverflowing) unless it has its own band.
  */
-export const footerAtBottom = (viewSettings: ViewSettings): boolean =>
+export const footerAtBottom = (viewSettings: ViewSettings, isFixedLayout = false): boolean =>
   viewSettings.showFooter &&
   !viewSettings.vertical &&
-  (footerInfoVisible(viewSettings) || viewSettings.showStickyProgressBar);
+  (footerInfoVisible(viewSettings) || viewSettings.showStickyProgressBar) &&
+  (!isFixedLayout ||
+    !viewSettings.scrolled ||
+    viewSettings.scrolledDirection === 'horizontal' ||
+    footerReservesBand(viewSettings));
 
 /**
  * Inline padding (px) the footer needs so its text keeps clear of a rounded
@@ -56,8 +61,9 @@ export const getCellCornerRadii = (
   count: number,
   aspectRatio: number,
   radius: number,
+  rtl = false,
 ): BottomCornerRadii => {
-  const { right, bottom, left } = getInsetEdges(index, count, aspectRatio);
+  const { right, bottom, left } = getInsetEdges(index, count, aspectRatio, rtl);
   return {
     left: bottom && left ? radius : 0,
     right: bottom && right ? radius : 0,

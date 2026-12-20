@@ -15,11 +15,13 @@ import { useSettingsStore } from '@/store/settingsStore';
 import { useCustomTextureStore } from '@/store/customTextureStore';
 import { useSafeAreaInsets } from '@/hooks/useSafeAreaInsets';
 import { useSettingsSync } from '@/hooks/useSettingsSync';
+import { useSystemSelectionMenu } from '@/hooks/useSystemSelectionMenu';
+import { useTrayMenuLabels } from '@/hooks/useTrayMenuLabels';
 import { useDefaultIconSize } from '@/hooks/useResponsiveSize';
 import { useBackgroundTexture } from '@/hooks/useBackgroundTexture';
 import { useEinkMode } from '@/hooks/useEinkMode';
-import { getLocale } from '@/utils/misc';
-import { getDirFromUILanguage } from '@/utils/rtl';
+import { getLocale, getOSPlatform } from '@/utils/misc';
+import { getDirFromLanguage } from '@/utils/rtl';
 import { getAndroidPatchedViewportContent } from '@/utils/viewport';
 import {
   getTelemetryDecision,
@@ -125,17 +127,17 @@ const Providers = ({ children }: { children: React.ReactNode }) => {
   const [showTelemetryConsent, setShowTelemetryConsent] = useState(false);
   useSafeAreaInsets(); // Initialize safe area insets
   useSettingsSync(); // Adopt global settings broadcast by other windows (#4580)
+  useSystemSelectionMenu(); // Let iOS copy selected app text (#8045)
+  useTrayMenuLabels(); // Translate the Windows tray menu (#8727)
 
   useEffect(() => {
     const handlerLanguageChanged = (lng: string) => {
+      // getDirFromLanguage gives 'auto' for LTR languages; the root needs a
+      // fixed 'ltr', or the first strong character on the page picks it.
+      const dir = getDirFromLanguage(lng) === 'rtl' ? 'rtl' : 'ltr';
       document.documentElement.lang = lng;
-      // Set RTL class on document for targeted styling without affecting layout
-      const dir = getDirFromUILanguage();
-      if (dir === 'rtl') {
-        document.documentElement.classList.add('ui-rtl');
-      } else {
-        document.documentElement.classList.remove('ui-rtl');
-      }
+      document.documentElement.dir = dir;
+      document.documentElement.classList.toggle('ui-rtl', dir === 'rtl');
     };
 
     const locale = getLocale();
@@ -245,6 +247,15 @@ const Providers = ({ children }: { children: React.ReactNode }) => {
     if (!meta) return;
     const updated = getAndroidPatchedViewportContent(navigator.userAgent, meta.content);
     if (updated) meta.content = updated;
+  }, []);
+
+  // Draw 😭 and other default-emoji characters with the color emoji font on
+  // Linux, not with DejaVu Sans' black-and-white glyphs (#8690); see
+  // getFontStyles in utils/style for why it's Linux only.
+  useEffect(() => {
+    if (getOSPlatform() === 'linux') {
+      document.documentElement.style.setProperty('font-variant-emoji', 'unicode');
+    }
   }, []);
 
   // Make sure appService is available in all children components

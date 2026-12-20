@@ -16,6 +16,8 @@ import { useFileSyncStore } from '@/store/fileSyncStore';
 import { useCustomFontStore } from '@/store/customFontStore';
 import { isWebAppPlatform } from '@/services/environment';
 import { hasValidWebDriveToken } from '@/services/sync/providers/gdrive/auth/webTokenStore';
+import { hasValidWebDropboxToken } from '@/services/sync/providers/dropbox/webAuthCodeFlow';
+import { hasValidWebOneDriveToken } from '@/services/sync/providers/onedrive/webAuthCodeFlow';
 import { isICloudSupportedPlatform } from '@/services/sync/providers/icloud/buildICloudProvider';
 import {
   getActiveFileSyncBackends,
@@ -45,6 +47,9 @@ import { downloadFont, syncFonts } from '@/services/sync/file/fonts';
  */
 export const canBackendRun = (kind: FileSyncBackendKind): boolean => {
   if (kind === 'gdrive' && isWebAppPlatform() && !hasValidWebDriveToken()) return false;
+  // Web Dropbox and OneDrive keep their tokens in sessionStorage, so a new tab has none.
+  if (kind === 'dropbox' && isWebAppPlatform() && !hasValidWebDropboxToken()) return false;
+  if (kind === 'onedrive' && isWebAppPlatform() && !hasValidWebOneDriveToken()) return false;
   if (kind === 'icloud' && !isICloudSupportedPlatform()) return false;
   return true;
 };
@@ -143,11 +148,13 @@ const syncOneBackend = async (
 
   recordLibraryPass(kind, result);
   // Custom fonts ride the same pass (#7793); a font failure is not a library one.
-  try {
-    const provider = await createFileSyncProvider(kind, useSettingsStore.getState().settings);
-    if (provider) await syncFonts(envConfig, provider, strategy);
-  } catch (e) {
-    console.warn('[cloudSync] font sync failed', kind, e);
+  if (ps?.syncFonts !== false) {
+    try {
+      const provider = await createFileSyncProvider(kind, useSettingsStore.getState().settings);
+      if (provider) await syncFonts(envConfig, provider, strategy);
+    } catch (e) {
+      console.warn('[cloudSync] font sync failed', kind, e);
+    }
   }
   if (!result.failures && !result.indexPushFailed) {
     const latest = useSettingsStore.getState().settings;
@@ -302,15 +309,19 @@ export const runFileBookDownload = async (
 /**
  * Download a synced custom font when the user picks it (#7793), from the first
  * enabled backend that holds it, then mount it as the Readest Cloud download
- * handler does.
+ * handler does. Backends with Sync Custom Fonts off are skipped (#7965), or,
+ * with `syncFontsOff`, are the only ones tried: the last resort for a font
+ * listed before the switch was turned off.
  */
 export const runFileFontDownload = async (
   envConfig: EnvConfigType,
   font: CustomFont,
+  syncFontsOff = false,
 ): Promise<boolean> => {
   const settings = useSettingsStore.getState().settings;
   const appService = await envConfig.getAppService();
   for (const kind of getReadyFileSyncBackends(settings)) {
+    if ((settings[settingsKeyForBackend(kind)]?.syncFonts === false) !== syncFontsOff) continue;
     try {
       const provider = await createFileSyncProvider(kind, settings);
       if (!provider || !(await downloadFont(provider, appService, font))) continue;

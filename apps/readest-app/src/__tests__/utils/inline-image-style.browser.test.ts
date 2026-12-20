@@ -101,10 +101,107 @@ describe('images inline with text', () => {
     expect(img.getBoundingClientRect().height).toBeCloseTo(179, 0);
   });
 
+  test.each([
+    ['default', {}, 200, 200],
+    ['Use Book Layout', { useBookLayout: true }, 300, 120],
+  ] as const)('sizes a figure the book CSS sizes with %s (#7417)', async (_, layout, width, height) => {
+    const img = await render(
+      'img { width: 50%; height: 120px; }',
+      `<p style="text-align:center"><img src="${SQUARE}" /></p>`,
+      layout,
+    );
+    const bounds = img.getBoundingClientRect();
+    expect(bounds.width).toBe(width);
+    expect(bounds.height).toBe(height);
+  });
+
+  test('keeps a glyph image at 1em under Use Book Layout (#7417)', async () => {
+    const img = await render(
+      'img { width: 50%; }',
+      `<p style="font-size:20px">生<img src="${SQUARE}" />字</p>`,
+      { useBookLayout: true },
+    );
+    expect(img.classList.contains('has-text-siblings')).toBe(true);
+    expect(img.getBoundingClientRect().height).toBeCloseTo(20, 0);
+  });
+
+  // calibre books end a paragraph with `<span>text</span><img class="calibreN">`,
+  // where the class makes the picture a block or floats it. Since #7437 counted
+  // the span as text, those pictures were clamped to 1em (#8807).
+  describe.each([
+    ['default layout', {}],
+    ['Override Book Layout', { overrideLayout: true }],
+    ['Use Book Layout', { useBookLayout: true }],
+  ])('under %s', (_, layout) => {
+    test.each([
+      ['a block', 'display: block;'],
+      ['a floated', 'float: left;'],
+      ['a floated block', 'display: block; float: left;'],
+    ])('%s picture after a text span keeps the size the book gives it (#8807)', async (_, css) => {
+      const img = await render(
+        `.pic { ${css} width: 150px; height: 240px; }`,
+        `<p style="font-size: 20px"><span>Text.</span><img class="pic" src="${SQUARE}"/></p><p>Next.</p>`,
+        layout,
+      );
+
+      const bounds = img.getBoundingClientRect();
+      expect(bounds.height).toBeCloseTo(240, 0);
+      expect(bounds.width).toBeCloseTo(150, 0);
+      expect(img.classList.contains('has-text-siblings')).toBe(false);
+    });
+  });
+
+  test('an inline-block glyph image next to text is still clamped to 1em (#8807)', async () => {
+    const img = await render(
+      '',
+      `<p style="font-size: 20px">生<img style="display: inline-block" src="${SQUARE}"/>字</p>`,
+    );
+
+    expect(img.classList.contains('has-text-siblings')).toBe(true);
+    expect(img.getBoundingClientRect().height).toBeCloseTo(20, 0);
+  });
+
   test('a glyph image next to text is still clamped to 1em', async () => {
     const img = await render('', `<p style="font-size: 20px">生<img src="${SQUARE}"/>字</p>`);
 
     expect(img.classList.contains('has-text-siblings')).toBe(true);
     expect(img.getBoundingClientRect().height).toBeCloseTo(20, 0);
+  });
+
+  // The paginator puts an inline object-fit on every image. A post's footer
+  // lays out an icon and its count in a div; since #7437 counted the count's
+  // span as text, the icon was taken for an image with a caption, made a block
+  // and pushed above its count.
+  test('an icon stays on the line of the count in a sibling span', async () => {
+    const icon = await render(
+      `.contain1 { display: flex; justify-content: space-between; align-items: center; }
+       .item { display: block; flex: 1; margin: 0 auto; text-align: center; }
+       .calibre7 { height: auto; width: 1em; max-width: 20px; margin: 0 0.5em -0.1em 0; }
+       .c6 { font-size: 0.8em; }`,
+      `<div class="contain1" style="font-size: 20px">${['1944', '945', '1022']
+        .map(
+          (n) =>
+            `<div class="item"><img style="object-fit: contain" class="calibre7" src="${SQUARE}"/><span class="c6">${n}</span></div>`,
+        )
+        .join('')}</div>`,
+    );
+    const count = icon.nextElementSibling!.getBoundingClientRect();
+    const box = icon.getBoundingClientRect();
+
+    expect(getComputedStyle(icon).display).toBe('inline');
+    expect(box.bottom).toBeGreaterThan(count.top);
+    expect(box.top).toBeLessThan(count.bottom);
+    expect(box.right).toBeLessThanOrEqual(count.left);
+  });
+
+  test('an image beside bare text in a div is still laid out as a block', async () => {
+    const img = await render(
+      '',
+      `<div style="font-size: 20px"><img style="object-fit: contain" src="${SQUARE}"/>说明</div>`,
+    );
+
+    expect(img.classList.contains('has-text-siblings')).toBe(true);
+    expect(getComputedStyle(img).display).toBe('block');
+    expect(img.getBoundingClientRect().height).toBeCloseTo(200, 0);
   });
 });

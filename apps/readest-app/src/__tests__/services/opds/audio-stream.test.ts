@@ -133,6 +133,23 @@ describe('resolveOpdsAudioAuth credential handling', () => {
     expect(auth.authHeader).toBeNull();
     expect(needsAudioAuth(auth)).toBe(false);
   });
+
+  // #8711: a catalog signed in through its OPDS Authentication Document.
+  // Its saved username and password would replace the token with Basic.
+  it("sends a signed-in catalog's token with every track, not its password", async () => {
+    h.probeImpl = () => 'Basic ' + btoa('u:p');
+    const auth = await load({
+      id: 'cat-1',
+      url: CATALOG,
+      username: 'u',
+      password: 'p',
+      accessToken: 'AT',
+    });
+
+    expect(auth.customHeaders['Authorization']).toBe('Bearer AT');
+    expect(auth.authHeader).toBeNull();
+    expect(needsAudioAuth(auth)).toBe(true);
+  });
 });
 
 // Duration must come from the file header when it can: the media-element probe
@@ -204,12 +221,13 @@ describe('probeAudioDurationFromHead', () => {
 // and the catalog's password or Cloudflare Access headers must not follow it
 // there.
 describe('credential scoping', () => {
+  type Init = { headers: Record<string, string>; cache?: RequestCache };
   const capture = () => {
-    const calls: { url: string; headers: Record<string, string> }[] = [];
+    const calls: ({ url: string } & Init)[] = [];
     vi.stubGlobal(
       'fetch',
-      vi.fn(async (url: string, init: { headers: Record<string, string> }) => {
-        calls.push({ url, headers: init.headers });
+      vi.fn(async (url: string, init: Init) => {
+        calls.push({ url, headers: init.headers, cache: init.cache });
         return {
           ok: true,
           status: 206,
@@ -229,6 +247,8 @@ describe('credential scoping', () => {
     await fetchOpdsAudioBlob(CATALOG, authed, 'audio/mpeg');
 
     expect(calls[0]!.headers['Authorization']).toBe('Basic abc');
+    // A whole track, which the service worker must not keep a copy of.
+    expect(calls[0]!.cache).toBe('no-store');
     vi.unstubAllGlobals();
   });
 

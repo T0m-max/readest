@@ -20,7 +20,12 @@ import { isDialogueHighlightActive } from './dialogueHighlight';
 import { readStoredAmbientIsDarkMode } from './ambientLight';
 import { INLINE_FORMATTING_SELECTOR } from './inlineTags';
 import { getOSPlatform } from './misc';
-import { WHITE_TRANSPARENCY_FILTER } from './imageBackground';
+import {
+  getDarkMonochromeFilter,
+  INVERTED_TEXT_LIFT_FILTER,
+  mountInvertedTextLiftFilter,
+  WHITE_TRANSPARENCY_FILTER,
+} from './imageBackground';
 import { classifyAndTagStandaloneDiagrams } from './imageClassifier';
 import {
   LINK_HIT_AREA_CLASS,
@@ -129,6 +134,20 @@ const getFontStyles = (
 ) => {
   const families = buildFontFamilyLists(serif, sansSerif, monospace, defaultCJKFont);
   const defaultFontFamily = defaultFont.toLowerCase() === 'serif' ? '--serif' : '--sans-serif';
+  // Linux fonts such as DejaVu Sans carry black-and-white glyphs for emoji like
+  // 😭, and Chromium draws them in place of the color emoji font when the font
+  // stack reaches them first (#8690). `unicode` makes it skip fonts without
+  // color glyphs for characters that default to emoji presentation. Other
+  // platforms don't get it: it also draws a few text-default emoji (✌ ☝ ✍) as
+  // text, which Chromium draws in color otherwise. Providers sets it on the UI.
+  // It goes on every element with !important because a book's font or
+  // font-variant shorthand resets it (InDesign writes font-variant: normal into
+  // every paragraph style). The layer makes it win over the book's own
+  // !important shorthands too, whatever their specificity.
+  const emojiPresentation =
+    getOSPlatform() === 'linux'
+      ? '@layer emoji-presentation { * { font-variant-emoji: unicode !important; } }'
+      : '';
   // Normalize publisher body-copy sizes (the Readium CSS element set) so the
   // configured font size applies even when the book sets explicit sizes on its
   // paragraphs (#5420). Opt-in via "Override Book Font" since it also flattens
@@ -165,6 +184,7 @@ const getFontStyles = (
     :where(html) {
       font-family: var(${defaultFontFamily}) ${overrideFont ? '!important' : ''};
     }
+    ${emojiPresentation}
     /* higher specificity than ebook built-in font styles */
     html body {
       ${overrideFont ? `font-family: var(${defaultFontFamily}) !important;` : ''}
@@ -366,16 +386,26 @@ const getColorStyles = (
   // Over a background texture, Override Book Color still forces the text
   // colors but fills backgrounds with transparent so the texture shows (#6712).
   const overrideBg = hasBackgroundTexture ? 'transparent' : bg;
+  // A book's own `color: … !important` on a more specific selector beats the
+  // override's element rules below, so a title kept its dim publisher color on
+  // a dark page (#8697). transformStylesheet routes those colors through
+  // --override-text-color, set only here.
+  const overrideBookTextColor = overrideColor && isDarkMode;
   // Tables keep the darker tint they get in dark mode (see `blockquote, table *`).
   const tableBg =
     hasBackgroundTexture || !isDarkMode ? overrideBg : `color-mix(in srgb, ${bg} 80%, #000)`;
+  // Gaiji, inline glyphs and monochrome diagrams are drawn as ink in the text
+  // color on a clear ground (#7981), blended normally: screen would lighten the
+  // ink over the page color Override Book Color paints behind them. Invert
+  // Image In Dark Mode inverts them like every other image instead.
+  const darkInk = isDarkMode && !invertImgColorInDark;
   const colorStyles = `
     html {
       --bg-texture-id: ${backgroundTextureId};
       --theme-bg-color: ${bg};
       --theme-fg-color: ${fg};
       --theme-primary-color: ${primary};
-      --override-color: ${overrideColor};
+      --override-color: ${overrideColor};${overrideBookTextColor ? `\n      --override-text-color: ${fg};` : ''}
       color-scheme: ${isDarkMode ? 'dark' : 'light'};
     }
     ${texturedFootnote && !overrideColor ? 'html' : 'html, body'} {
@@ -402,6 +432,17 @@ const getColorStyles = (
     pre, span { /* inline code blocks */
       ${overrideColor ? `background-color: ${overrideBg} !important;` : ''}
     }${
+      overrideColor && !hasBackgroundTexture
+        ? `
+    /* A span's background is painted after the text of the line above, so at a
+       line height below the font's height it covers that line's descenders
+       (#8716). A span whose parent the rules above already fill needs none. */
+    :is(section, aside, blockquote, article, nav, header, footer, main, figure,
+    div, p, font, h1, h2, h3, h4, h5, h6, li, span, pre) > span {
+      background-color: transparent !important;
+    }`
+        : ''
+    }${
       overrideColor
         ? `
     /* A book's own cell, row and column colors and background images give
@@ -424,7 +465,7 @@ const getColorStyles = (
         : ''
     }
     a:any-link {
-      ${overrideColor ? `color: ${primary} !important;` : isDarkMode ? `color: lightblue;` : ''}
+      ${overrideColor ? `color: ${primary} !important;${overrideBookTextColor ? ` --override-text-color: ${primary};` : ''}` : isDarkMode ? `color: lightblue;` : ''}
     }${
       overrideColor
         ? `
@@ -482,12 +523,8 @@ const getColorStyles = (
     sup img.has-text-siblings,
     img.has-text-siblings,
     img[class*="gaiji"] {
-      ${
-        isDarkMode && !invertImgColorInDark
-          ? `filter: ${transparentImageBackground ? `${WHITE_TRANSPARENCY_FILTER} ` : ''}invert(1) hue-rotate(180deg);`
-          : ''
-      }
-      mix-blend-mode: ${isDarkMode ? 'screen' : 'multiply'};
+      ${darkInk ? `filter: ${getDarkMonochromeFilter(fg)};` : ''}
+      mix-blend-mode: ${darkInk ? 'normal' : isDarkMode ? 'screen' : 'multiply'};
     }
     ${
       isDarkMode
@@ -495,15 +532,11 @@ const getColorStyles = (
       ${overrideColor ? `background-color: ${overrideBg};` : ''}
     }
     img.monochrome-diagram {
-      ${
-        !invertImgColorInDark
-          ? `filter: ${transparentImageBackground ? `${WHITE_TRANSPARENCY_FILTER} ` : ''}invert(1) hue-rotate(180deg);`
-          : ''
-      }
-      mix-blend-mode: screen;
+      ${darkInk ? `filter: ${getDarkMonochromeFilter(fg)};` : ''}
+      mix-blend-mode: ${darkInk ? 'normal' : 'screen'};
     }
     p[width][height] > img.monochrome-diagram:only-child {
-      mix-blend-mode: screen;
+      mix-blend-mode: ${darkInk ? 'normal' : 'screen'};
     }`
         : ''
     }
@@ -583,7 +616,15 @@ const getPageLayoutStyles = (
   zoomLevel: number,
   writingMode: string,
   vertical: boolean,
-) => `
+  useBookLayout: boolean,
+) => {
+  // Under Use Book Layout, a standalone image takes the size the book's CSS
+  // gives it (#7417). Glyph images keep the reset. applyImageStyle adds
+  // `alone-on-line` after it has read the image with the reset in effect.
+  const imgReset = useBookLayout
+    ? 'img:not(:where(.alone-on-line:not(.has-text-siblings, [class*="gaiji"])))'
+    : 'img';
+  return `
   html {
     /* The paginator forces this on the root in paginated mode only; scrolled
        mode needs it too or a long URL runs past the viewport (#7154).
@@ -644,10 +685,10 @@ const getPageLayoutStyles = (
   html.${LINK_TOUCH_HOLD_CLASS} a[href] svg:not([zy-enlarge-src="none"]) image {
     pointer-events: auto !important;
   }
-  svg:where(:not([width])), img:where(:not([width])) {
+  svg:where(:not([width])), ${imgReset}:where(:not([width])) {
     width: auto;
   }
-  svg:where(:not([height])), img:where(:not([height])) {
+  svg:where(:not([height])), ${imgReset}:where(:not([height])) {
     height: auto;
   }
   figure > div:has(img) {
@@ -809,7 +850,10 @@ const getPageLayoutStyles = (
   img.has-text-siblings-baseline {
     vertical-align: baseline;
   }
-  :is(div) > img.has-text-siblings[style*="object-fit"] {
+  /* Only an image beside bare text right in a div is made a block (#2189).
+     Text in a sibling element, like the count beside a footer icon, keeps the
+     image on its line. */
+  :is(div) > img.beside-bare-text[style*="object-fit"] {
     display: block;
     height: auto;
     vertical-align: unset;
@@ -845,6 +889,7 @@ const getPageLayoutStyles = (
     overflow: unset !important;
   }
 `;
+};
 
 // Paragraph-scoped CSS controlled by the Paragraph section of the Layout
 // panel. Gated by BookStyle.useBookLayout: when true, this chunk is skipped
@@ -1148,8 +1193,13 @@ export const liftDarkTextColors = (root: Element) => {
 };
 
 const getTranslatedTextStyles = (viewSettings: ViewSettings) => {
-  const { translationFont, translationFontStyle, translationFontSize, translationColor } =
-    viewSettings;
+  const {
+    translationFont,
+    translationFontStyle,
+    translationFontSize,
+    translationColor,
+    translationOpacity,
+  } = viewSettings;
   return [
     translationFont && `font-family: var(--${translationFont}) !important;`,
     translationFontStyle?.includes('italic') && 'font-style: italic !important;',
@@ -1158,6 +1208,7 @@ const getTranslatedTextStyles = (viewSettings: ViewSettings) => {
       translationFontSize !== 1 &&
       `font-size: ${translationFontSize}em !important;`,
     translationColor && `color: ${translationColor} !important;`,
+    translationOpacity < 1 && `opacity: ${translationOpacity} !important;`,
   ]
     .filter(Boolean)
     .join('\n    ');
@@ -1181,6 +1232,12 @@ const getTranslationStyles = (viewSettings: ViewSettings) => `
     ${viewSettings.showTranslateSource ? 'margin: 0.5em 0 !important;' : ''}
     ${getTranslatedTextStyles(viewSettings)}
   }
+  /* Translations a bilingual EPUB carries, as Immersive Translate exports
+     them: the wrapper holds a <br> and then the translated text. */
+  .immersive-translate-target-inner {
+    ${getTranslatedTextStyles(viewSettings)}
+  }
+  ${viewSettings.hideEmbeddedTranslation ? '.immersive-translate-target-wrapper { display: none !important; }' : ''}
   .translation-target-toc {
     display: block !important;
     overflow: hidden;
@@ -1230,8 +1287,24 @@ const getRubyStyles = (viewSettings: ViewSettings) => {
   rp {
     display: none !important;
   }
+  /* Keep each glossed word as a single line-level unit and center it under its
+     hint (#7880): Chromium 128+ makes <ruby> line-breakable, which splits words
+     and hints across lines under overflow-wrap: break-word. */
   ruby.wl-gloss {
     cursor: help;
+    white-space: nowrap;
+    ruby-align: center;
+  }
+  /* Chromium centers a word under a wider hint by moving the last glyph of the
+     word's first letter right. When that letter is a base and a combining mark
+     (Bitter draws ī as ı + U+0304), the mark leaves its base behind (#7880). An
+     empty box ahead of the word takes that space instead. Legacy WebKit, which
+     has no ruby-align, would lose the hint's overhang into the space before
+     the word, so it is left out. */
+  @supports (ruby-align: center) {
+    ruby.wl-gloss::before {
+      content: '';
+    }
   }
   ruby.wl-gloss > rt {
     font-size: ${fontSize}em;
@@ -1305,27 +1378,32 @@ export const getStyles = (
   if (!themeCode) {
     themeCode = getThemeCode();
   }
-  const pageLayoutStyles = getPageLayoutStyles(
-    viewSettings.marginTopPx,
-    viewSettings.marginRightPx,
-    viewSettings.marginBottomPx,
-    viewSettings.marginLeftPx,
-    1.0,
-    viewSettings.writingMode!,
-    viewSettings.vertical!,
+  const pageLayoutStyles = scaleFontRelativeLengths(
+    getPageLayoutStyles(
+      viewSettings.marginTopPx,
+      viewSettings.marginRightPx,
+      viewSettings.marginBottomPx,
+      viewSettings.marginLeftPx,
+      1.0,
+      viewSettings.writingMode!,
+      viewSettings.vertical!,
+      viewSettings.useBookLayout,
+    ),
   );
   const paragraphLayoutStyles = viewSettings.useBookLayout
     ? ''
-    : getParagraphLayoutStyles(
-        viewSettings.overrideLayout!,
-        viewSettings.paragraphMargin!,
-        viewSettings.lineHeight!,
-        viewSettings.wordSpacing!,
-        viewSettings.letterSpacing!,
-        viewSettings.textIndent!,
-        viewSettings.fullJustification!,
-        viewSettings.hyphenation!,
-        viewSettings.vertical!,
+    : scaleFontRelativeLengths(
+        getParagraphLayoutStyles(
+          viewSettings.overrideLayout!,
+          viewSettings.paragraphMargin!,
+          viewSettings.lineHeight!,
+          viewSettings.wordSpacing!,
+          viewSettings.letterSpacing!,
+          viewSettings.textIndent!,
+          viewSettings.fullJustification!,
+          viewSettings.hyphenation!,
+          viewSettings.vertical!,
+        ),
       );
   const fontStyles = getFontStyles(
     viewSettings.serifFont!,
@@ -1477,11 +1555,97 @@ const FONT_SHORTHAND_REGEX = /((?:^|[\s;{])font\s*:)([^;{}]*)/gi;
 const wrapFontFamily = (_match: string, prefix: string, families: string) =>
   prefix + wrapPublisherFonts(families);
 
+// Android WebView applies the system font size as a text zoom (#7972): it
+// grows the computed font-size and line-height by this factor, while em and
+// rem lengths keep resolving against the declared size, so `text-indent: 2em`
+// renders as 2/F characters. Measured once from the computed size of a probe,
+// which no stylesheet can override; 1 off Android and at the default size.
+let textZoom: number | undefined;
+export const getTextZoom = () => {
+  if (textZoom !== undefined) return textZoom;
+  if (getOSPlatform() !== 'android' || typeof document === 'undefined' || !document.body) return 1;
+  const probe = document.createElement('span');
+  probe.style.setProperty('font-size', '100px', 'important');
+  document.body.append(probe);
+  const zoom = parseFloat(getComputedStyle(probe).fontSize) / 100;
+  probe.remove();
+  textZoom = zoom > 0 && Math.abs(zoom - 1) >= 0.01 ? zoom : 1;
+  return textZoom;
+};
+
+// font-size, line-height and the `font` shorthand are left out: the zoom
+// already scales them. So are custom properties, whose consumer may be one of
+// those. A number glued to a name (`--gap2em`, `slide2em`) is not a length, so
+// the match needs a non-name character in front of it.
+const FONT_RELATIVE_LENGTH = /(^|[^\w.-])([+-]?(?:\d*\.)?\d+(?:e[+-]?\d+)?)(rem|em)\b/gi;
+const FONT_METRIC_PROPS =
+  /^(?:font-size|font|line-height|-webkit-text-size-adjust|text-size-adjust)$/i;
+
+/**
+ * Multiply the em/rem lengths in CSS by the text zoom, so they keep their
+ * size relative to the zoomed glyphs. A no-op when the zoom is 1. Comments,
+ * strings, url() and at-rule preludes are parked first, so a `2em` in text or
+ * in `@media (min-width: 30em)` is never rewritten. The variable marks a value
+ * as scaled, so a repeated transform (#5277) leaves it alone; it is never set,
+ * and its fallback carries the factor.
+ */
+const scaleFontRelativeLengths = (css: string) => {
+  const zoom = getTextZoom();
+  if (zoom === 1) return css;
+
+  const parked: string[] = [];
+  const masked = css.replace(
+    /\/\*[\s\S]*?\*\/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|url\(\s*(?:"[^"]*"|'[^']*'|[^)]*)\s*\)|@[\w-]+[^{;]*/gi,
+    (token) => `READEST_LEN_${parked.push(token) - 1}_PLACEHOLDER`,
+  );
+  const scaled = masked.replace(
+    /(^|[{\s;])([\w-]+)(\s*:\s*)([^;{}]*)/gi,
+    (match, prefix: string, prop: string, sep: string, value: string) => {
+      if (FONT_METRIC_PROPS.test(prop) || prop.startsWith('--')) return match;
+      if (value.includes('--readest-font-scale')) return match;
+      const rewritten = value.replace(
+        FONT_RELATIVE_LENGTH,
+        (len, before: string, number: string, unit: string) =>
+          parseFloat(number) === 0
+            ? len
+            : `${before}calc(${number}${unit} * var(--readest-font-scale, ${zoom}))`,
+      );
+      return rewritten === value ? match : prefix + prop + sep + rewritten;
+    },
+  );
+  return scaled.replace(/READEST_LEN_(\d+)_PLACEHOLDER/g, (_, i: string) => parked[+i]!);
+};
+
+// A book's `color: … !important` reads --override-text-color first, which
+// getStyles sets only while Override Book Color is on in a dark theme (#8697).
+// Unset, the book's own color is the fallback, so only a color the engine
+// parses is wrapped: one it drops stays dropped. A block that pins its
+// background with !important keeps its text color too, as the override can't
+// change that background. A wrapped value is skipped, so a second pass
+// changes nothing.
+const PINNED_BACKGROUND = /(?:^|[\s;])background(?:-color)?\s*:[^;!]*!\s*important/i;
+const KEPT_COLOR =
+  /^(?:inherit|initial|unset|revert|revert-layer|currentcolor|transparent)$|^var\(--override-text-color\b/i;
+export const wrapImportantColors = (css: string) =>
+  css.replace(/[^{}]+/g, (block) =>
+    PINNED_BACKGROUND.test(block)
+      ? block
+      : block.replace(
+          /(^|[\s;])color\s*:\s*([^;!]+?)\s*!\s*important/gi,
+          (decl: string, before: string, value: string) =>
+            KEPT_COLOR.test(value) || !CSS.supports('color', value)
+              ? decl
+              : `${before}color: var(--override-text-color, ${value}) !important`,
+        ),
+  );
+
 // `style` attributes don't pass through transformStylesheet.
 export const transformInlineFonts = (css: string) =>
-  css
-    .replace(/(font-family\s*:)([^;{}!]*)/gi, wrapFontFamily)
-    .replace(FONT_SHORTHAND_REGEX, wrapFontShorthand);
+  scaleFontRelativeLengths(
+    css
+      .replace(/(font-family\s*:)([^;{}!]*)/gi, wrapFontFamily)
+      .replace(FONT_SHORTHAND_REGEX, wrapFontShorthand),
+  );
 
 export const transformStylesheet = (
   css: string,
@@ -1553,22 +1717,38 @@ export const transformStylesheet = (
     });
   }
 
-  // Process duokan-bleed
-  css = css.replace(ruleRegex, (_, selector, block) => {
+  // Process duokan-bleed. A book can follow its bleed rule with geometry tuned
+  // to Duokan's page padding for the same selector (`width: 116% !important;
+  // margin-left: -8% !important`). Being later, that rule won the tie and the
+  // box hung past its column onto the next page, so the bleed's side geometry
+  // is repeated at the end of every later rule for the selector. Its top and
+  // bottom stay the book's: they don't reach another column. An at-rule
+  // opening or closing (`@` or `}` in the captured selector) starts a new
+  // scope, so a bleed under `@media print` never reaches a screen rule.
+  const bleedSides = new Map<string, string>();
+  css = css.replace(ruleRegex, (_, selector: string, block: string) => {
     if (vertical) return selector + block;
+
+    const key = selector.trim();
+    const scopeChanged = /[@}]/.test(selector);
+    if (scopeChanged) bleedSides.clear();
+    if (!/duokan-bleed\s*:/.test(block)) {
+      const sides = bleedSides.get(key);
+      return selector + (sides ? block.replace(/}$/, `;${sides} }`) : block);
+    }
 
     const directions: string[] = [];
     let hasBleed = false;
+    let sides = '';
     for (const dir of ['top', 'bottom', 'left', 'right']) {
       const bleedRegex = new RegExp(`duokan-bleed\\s*:\\s*[^;]*${dir}[^;]*;`);
       const marginRegex = new RegExp(`margin-${dir}\\s*:`);
       if (bleedRegex.test(block) && !marginRegex.test(block)) {
         hasBleed = true;
         directions.push(dir);
-        block = block.replace(
-          /}$/,
-          ` margin-${dir}: calc(-1 * var(--page-margin-${dir})) !important; }`,
-        );
+        const margin = ` margin-${dir}: calc(-1 * var(--page-margin-${dir})) !important;`;
+        block = block.replace(/}$/, `${margin} }`);
+        if (dir === 'left' || dir === 'right') sides += margin;
       }
     }
     if (hasBleed) {
@@ -1582,10 +1762,12 @@ export const transformStylesheet = (
         block = block.replace(/}$/, ' display: flow-root !important; }');
       }
       if (directions.includes('left') && directions.includes('right')) {
-        block = block
-          .replace(/}$/, ' width: calc(var(--full-width) * 1px) !important; }')
-          .replace(/}$/, ' min-width: calc(var(--full-width) * 1px) !important; }')
-          .replace(/}$/, ' max-width: calc(var(--full-width) * 1px) !important; }');
+        const width =
+          ' width: calc(var(--full-width) * 1px) !important;' +
+          ' min-width: calc(var(--full-width) * 1px) !important;' +
+          ' max-width: calc(var(--full-width) * 1px) !important;';
+        block = block.replace(/}$/, `${width} }`);
+        sides += width;
       }
       if (directions.includes('top') && directions.includes('bottom')) {
         block = block
@@ -1593,6 +1775,7 @@ export const transformStylesheet = (
           .replace(/}$/, ' min-height: calc(var(--full-height) * 1px) !important; }')
           .replace(/}$/, ' max-height: calc(var(--full-height) * 1px) !important; }');
       }
+      if (sides && !scopeChanged) bleedSides.set(key, sides);
     }
     return selector + block;
   });
@@ -1828,6 +2011,7 @@ export const transformStylesheet = (
       '$1color: var(--theme-fg-color)',
     )
     .replace(/([\s;])color\s*:\s*rgb\(0,\s*0,\s*0\)/gi, '$1color: var(--theme-fg-color)');
+  css = wrapImportantColors(css);
 
   const { isDarkMode, bg } = getThemeCode();
   if (isDarkMode) {
@@ -1844,7 +2028,9 @@ export const transformStylesheet = (
     });
   }
 
-  return css.replace(FONT_SHORTHAND_REGEX, wrapFontShorthand);
+  // Last, so the passes above still read the lengths the book wrote, such as
+  // a band's negative margin (#5711).
+  return scaleFontRelativeLengths(css.replace(FONT_SHORTHAND_REGEX, wrapFontShorthand));
 };
 
 export const applyThemeModeClass = (document: Document, isDarkMode: boolean) => {
@@ -1925,12 +2111,81 @@ export const applyEinkModeAttribute = (document: Document, isEink: boolean) => {
 };
 
 // The reading area's size, for the vw/vh lengths transformStylesheet rewrites.
-export const applyViewportUnits = (document: Document, width: number, height: number) => {
+// In a vertical section a percentage padding resolves against the page height
+// after the reader's top and bottom margins, which the paginator keeps in
+// `--available-height`; vh follows it there, so a book that mixes the two
+// keeps its proportions at every margin (#8734). The section's own direction
+// decides: a vertical book can hold horizontal sections.
+export const applyViewportUnits = (
+  document: Document,
+  width: number,
+  height: number,
+  vertical: boolean,
+) => {
   // A section document can briefly have no root while the reader remounts.
   const root = document.documentElement as HTMLElement | null;
   if (!root || width <= 0 || height <= 0) return;
   root.style.setProperty('--readest-vw', `${width / 100}px`);
-  root.style.setProperty('--readest-vh', `${height / 100}px`);
+  root.style.setProperty(
+    '--readest-vh',
+    vertical ? `calc(var(--available-height, ${height}) * 0.01px)` : `${height / 100}px`,
+  );
+};
+
+/**
+ * Chromium resolves a percentage `top` or `bottom` on a relatively positioned
+ * child of a table cell against the cell's height, even when the cell leaves
+ * its height to the table. WebKit and Gecko leave the child in place there,
+ * as the classic CSS vertical-centering recipe expects: the cell centers the
+ * content, and `top: -50%` on the inner box is meant for Internet Explorer
+ * alone. In Chromium the inner box moved up by half the page, and the
+ * recipe's clipping box cut off the top of a chapter cover (#7953). Such an
+ * inset is dropped here, as the other engines drop it.
+ */
+export const ignoreTableCellPercentInsets = (document: Document) => {
+  const hasPercent = (value?: string) => !!value?.includes('%');
+  // The book's own rules and inline styles with a percentage inset; the
+  // computed values below decide which of them apply.
+  const candidates = new Set<Element>();
+  const visit = (rules: CSSRuleList) => {
+    for (const rule of Array.from(rules)) {
+      const { selectorText, style, cssRules } = rule as CSSStyleRule;
+      if (selectorText && (hasPercent(style.top) || hasPercent(style.bottom))) {
+        try {
+          for (const el of document.querySelectorAll(selectorText)) candidates.add(el);
+        } catch {
+          // A selector the DOM can't query, like a vendor pseudo-element, has no box here.
+        }
+      }
+      if (cssRules) visit(cssRules);
+    }
+  };
+  for (const sheet of Array.from(document.styleSheets)) {
+    try {
+      visit(sheet.cssRules);
+    } catch {
+      // A cross-origin sheet's rules can't be read.
+    }
+  }
+  for (const el of document.querySelectorAll<HTMLElement>('[style]')) {
+    if (hasPercent(el.style.top) || hasPercent(el.style.bottom)) candidates.add(el);
+  }
+  // Read every element before writing any: a write invalidates style.
+  const insets = Array.from(candidates).flatMap((el) => {
+    // Gecko has no computedStyleMap, and needs no change.
+    const style = el.computedStyleMap?.();
+    const cell = el.parentElement?.computedStyleMap?.();
+    if (
+      style?.get('position')?.toString() !== 'relative' ||
+      cell?.get('display')?.toString() !== 'table-cell' ||
+      cell.get('height')?.toString() !== 'auto'
+    )
+      return [];
+    return ['top', 'bottom']
+      .filter((side) => hasPercent(style.get(side)?.toString()))
+      .map((side) => ({ el: el as HTMLElement, side }));
+  });
+  for (const { el, side } of insets) el.style.setProperty(side, 'auto', 'important');
 };
 
 type MediaNode = { media?: MediaList; styleSheet?: CSSStyleSheet | null; cssRules?: CSSRuleList };
@@ -2115,6 +2370,7 @@ export const applyImageStyle = (document: Document, isDarkMode = false, isFixedL
 
     let inlineWithText = false;
     let keepBaseline = false;
+    let besideBareText = false;
     const isGaiji = !!(img.className && /(?:^|\s)gaiji(?:-|\s|$)/i.test(img.className));
     const parent = img.parentNode;
     if (parent && parent.nodeType === Node.ELEMENT_NODE) {
@@ -2147,14 +2403,27 @@ export const applyImageStyle = (document: Document, isDarkMode = false, isFixedL
       // also inside a calc() (serialized as e.g. `calc(30% - 1px)`).
       const width = img.computedStyleMap?.().get('width');
       const percentSized = !!width && width.toString().includes('%');
-      inlineWithText = (hasTextSiblings || isGaiji) && !percentSized;
+      // A picture the book makes a block or floats is never on the line of
+      // the text beside it in the markup (#8807).
+      const style = win.getComputedStyle(img);
+      const float = style.getPropertyValue('float');
+      const onTextLine =
+        (style.display === '' || style.display.startsWith('inline')) &&
+        (float === '' || float === 'none');
+      inlineWithText = ((hasTextSiblings && onTextLine) || isGaiji) && !percentSized;
       if (inlineWithText) {
         // Only supply Readest's baseline default when the book leaves
         // vertical-align at its initial value; an author-set value (e.g. a CJK
         // glyph-substitution image nudged with `vertical-align: -0.15em`) must
         // win. Empty string covers environments that report unset props as ''.
-        const valign = win.getComputedStyle(img).verticalAlign;
+        const valign = style.verticalAlign;
         keepBaseline = valign === '' || valign === 'baseline';
+        // The div block rule keeps to what has-text-siblings meant before #7437
+        // widened it: a text node in the parent and no <br>.
+        const nodes = Array.from(parent.childNodes);
+        besideBareText =
+          nodes.some((node) => node.nodeType === Node.TEXT_NODE && node.textContent?.trim()) &&
+          !nodes.some((node) => node.nodeName.toUpperCase() === 'BR');
       }
     }
     return {
@@ -2163,6 +2432,7 @@ export const applyImageStyle = (document: Document, isDarkMode = false, isFixedL
       percentHeight,
       inlineWithText,
       keepBaseline,
+      besideBareText,
       noEnlarge,
       leadingImageParagraph,
       aloneOnLine: !hasTextOnLine(img, win),
@@ -2192,6 +2462,7 @@ export const applyImageStyle = (document: Document, isDarkMode = false, isFixedL
     percentHeight,
     inlineWithText,
     keepBaseline,
+    besideBareText,
     noEnlarge,
     leadingImageParagraph,
     aloneOnLine,
@@ -2212,6 +2483,7 @@ export const applyImageStyle = (document: Document, isDarkMode = false, isFixedL
     if (inlineWithText) {
       img.classList.add('has-text-siblings');
       if (keepBaseline) img.classList.add('has-text-siblings-baseline');
+      if (besideBareText) img.classList.add('beside-bare-text');
     }
     if (noEnlarge) {
       img.style.setProperty('pointer-events', 'none');
@@ -2236,6 +2508,19 @@ export const applyImageStyle = (document: Document, isDarkMode = false, isFixedL
         !node.parentElement?.closest('title, desc, metadata, style, script');
     }
     if (!hasText) images[0]!.classList.add('lone-image');
+  }
+  // A picture page can wrap its image in an svg with preserveAspectRatio="none":
+  // calibre's cover page (a 100%-wide svg whose height the page caps) or a
+  // Duokan full-bleed page (an svg as large as the page tile). "none" stretches
+  // the picture to that box (#8689), so an svg that only wraps a picture draws
+  // it at the picture's own shape. An svg beside text keeps the book's value.
+  const svg = document.body?.querySelector('svg.lone-image[preserveAspectRatio^="none"]');
+  if (!svg || isFixedLayout) return;
+  const drawn = Array.from(svg.children).filter(
+    (el) => !['title', 'desc', 'metadata'].includes(el.localName),
+  );
+  if (drawn.length === 1 && drawn[0]!.localName === 'image') {
+    svg.setAttribute('preserveAspectRatio', 'xMidYMid meet');
   }
 };
 
@@ -2366,6 +2651,10 @@ export const applyFixedlayoutStyles = (
   // hue-rotate flips the hues back, so a blue link stays blue
   if (isDarkMode && invertImgColorInDark && !isThemedPDF) {
     imgFilters.push('invert(100%) hue-rotate(180deg)');
+    if (format === 'PDF') {
+      mountInvertedTextLiftFilter(document);
+      imgFilters.push(INVERTED_TEXT_LIFT_FILTER);
+    }
   }
   if (contrast !== 100) imgFilters.push(`contrast(${contrast}%)`);
   const imgFilter = imgFilters.length ? `filter: ${imgFilters.join(' ')};` : '';
@@ -2393,6 +2682,20 @@ export const applyFixedlayoutStyles = (
       ${appRendered ? 'background-color: var(--theme-bg-color);' : ''}
     }
     ${isEink ? getEinkSelectionStyles() : ''}
+    ${
+      format === 'PDF'
+        ? `/* PDF.js sizes the layers in unrotated coordinates. Match the canvas viewport. */
+    :is(.textLayer, .annotationLayer)[data-main-rotation="90"] {
+      transform: rotate(90deg) translateY(-100%);
+    }
+    :is(.textLayer, .annotationLayer)[data-main-rotation="180"] {
+      transform: rotate(180deg) translate(-100%, -100%);
+    }
+    :is(.textLayer, .annotationLayer)[data-main-rotation="270"] {
+      transform: rotate(270deg) translateX(-100%);
+    }`
+        : ''
+    }
     #canvas {
       display: inline-block;
       width: fit-content;

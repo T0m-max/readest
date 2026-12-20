@@ -68,12 +68,37 @@ export const setTTSCacheConfig = (config: TTSCacheConfig): void => {
   }
 };
 
+// Bytes per plugin-fs call. On Android a binary IPC payload travels as a JSON
+// array with one number per byte, so a whole pack in one call (a long chapter
+// is 100+ MB) froze the page for minutes and took the app process to several
+// GB before the OS killed it. Small slices keep each message a few MB.
+export const PACK_IO_CHUNK_BYTES = 256 * 1024;
+
 // Pack file IO under AppCache via plugin-fs (native platforms only). The
 // plugin modules load lazily so the web bundle never pulls them in.
-const createNativePackFs = (dir: string): TTSPackFs => ({
+export const createNativePackFs = (dir: string, bookHash: string): TTSPackFs => ({
+  // Compaction: Rust writes the pack from the book's cache.db and packs, so
+  // the audio never crosses the bridge. write() stays for synced packs.
+  async writeParts(name, parts) {
+    const { invoke } = await import('@tauri-apps/api/core');
+    return await invoke<number[]>('tts_write_pack', { bookHash, name, parts });
+  },
   async write(name, data) {
     const { writeFile, BaseDirectory } = await import('@tauri-apps/plugin-fs');
-    await writeFile(`${dir}/${name}`, data, { baseDir: BaseDirectory.AppCache });
+    // writeFile, not a FileHandle: FileHandle.write sends its bytes as JSON
+    // numbers on every platform, writeFile as a raw body on desktop and iOS.
+    // The first slice replaces the file, the rest append. They never create
+    // it: if pack GC removed it meanwhile, fail rather than write a short pack.
+    const path = `${dir}/${name}`;
+    const baseDir = BaseDirectory.AppCache;
+    await writeFile(path, data.subarray(0, PACK_IO_CHUNK_BYTES), { baseDir });
+    for (let start = PACK_IO_CHUNK_BYTES; start < data.length; start += PACK_IO_CHUNK_BYTES) {
+      await writeFile(path, data.subarray(start, start + PACK_IO_CHUNK_BYTES), {
+        append: true,
+        create: false,
+        baseDir,
+      });
+    }
   },
   async rename(from, to) {
     const { rename, BaseDirectory } = await import('@tauri-apps/plugin-fs');
@@ -90,7 +115,9 @@ const createNativePackFs = (dir: string): TTSPackFs => ({
       const buffer = new Uint8Array(length);
       let read = 0;
       while (read < length) {
-        const n = await file.read(buffer.subarray(read));
+        const n = await file.read(
+          buffer.subarray(read, Math.min(read + PACK_IO_CHUNK_BYTES, length)),
+        );
         if (!n) break;
         read += n;
       }
@@ -170,7 +197,7 @@ export class BookTTSCacheStore implements TTSCacheStore {
         if (isTauriAppPlatform()) {
           const packsDir = `${dir}/packs`;
           await this.#appService.createDir(packsDir, 'Cache', true);
-          packFs = createNativePackFs(packsDir);
+          packFs = createNativePackFs(packsDir, bookHash);
         } else {
           packFs = await createOpfsPackFs(`${dir}/packs`);
         }
@@ -402,7 +429,10 @@ export class BookTTSCacheStore implements TTSCacheStore {
         return kept.get(dest.id)!;
       });
       if (!destinations.length) return;
-      const kind = createTTSBookDataKind(store);
+      const packsDir = isTauriAppPlatform()
+        ? await this.#appService.resolveFilePath(`tts-cache/${bookHash}/packs`, 'Cache')
+        : undefined;
+      const kind = createTTSBookDataKind(store, packsDir);
       // What each destination holds, synced in the book's config: an open
       // pulls only when it names a pack this device lacks, or a destination it
       // has never recorded. A book without audio then makes no request. The
@@ -549,7 +579,7 @@ export const clearBookTTSDownloads = async (
 
   let packFs: TTSPackFs | undefined;
   if (isTauriAppPlatform()) {
-    packFs = createNativePackFs(`${dir}/packs`);
+    packFs = createNativePackFs(`${dir}/packs`, bookHash);
   } else {
     packFs = await createOpfsPackFs(`${dir}/packs`);
   }

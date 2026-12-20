@@ -47,6 +47,7 @@ import { isLanAddress } from '@/utils/network';
 import { isSelfHosted } from '@/utils/access';
 import { allowsSelfSignedCert } from '@/utils/tls';
 import { eventDispatcher } from '@/utils/event';
+import { stubTranslation as _ } from '@/utils/misc';
 import { SectionTitle } from '@/components/settings/primitives';
 import { deleteSubscriptionState, loadSubscriptionState } from '@/services/opds';
 import type { OPDSSubscriptionState } from '@/services/opds/types';
@@ -64,29 +65,36 @@ const POPULAR_CATALOGS: OPDSCatalog[] = [
     id: 'gutenberg',
     name: 'Project Gutenberg',
     url: 'https://m.gutenberg.org/ebooks.opds/',
-    description: "World's largest collection of free ebooks",
+    description: _("World's largest collection of free ebooks"),
     icon: '🏛️',
   },
   {
     id: 'standardebooks',
     name: 'Standard Ebooks',
     url: 'https://standardebooks.org/feeds/opds',
-    description: 'Free and liberated ebooks, carefully produced for the true book lover',
+    description: _('Free and liberated ebooks, carefully produced for the true book lover'),
     icon: '📚',
   },
   {
     id: 'manybooks',
     name: 'ManyBooks',
     url: 'https://manybooks.net/opds/index.php',
-    description: 'Over 50,000 free ebooks',
+    description: _('Over 50,000 free ebooks'),
     icon: '📖',
   },
   {
     id: 'unglue.it',
     name: 'Unglue.it',
     url: 'https://unglue.it/api/opds/',
-    description: 'Free ebooks from authors who have "unglued" their books',
+    description: _('Free ebooks from authors who have "unglued" their books'),
     icon: '🔓',
+  },
+  {
+    id: 'firesidefolio',
+    name: 'Fireside Folio',
+    url: 'https://firesidefolio.com/opds/catalog',
+    description: _('Free public-domain books, comics, magazines and puzzles'),
+    icon: '🔥',
   },
 ];
 
@@ -125,6 +133,7 @@ const EMPTY_NEW_CATALOG = {
   customHeadersInput: '',
   proxyConsent: false,
   autoDownload: false,
+  redownloadUpdated: false,
   allowSelfSignedCert: true,
 };
 
@@ -230,7 +239,9 @@ function CatalogCard({
           )}
           <h4 className='flex min-w-0 flex-1 items-center gap-1.5 text-sm font-semibold'>
             {catalog.icon && <span className='shrink-0'>{catalog.icon}</span>}
-            <span className='truncate'>{catalog.name}</span>
+            <span className='truncate' dir='auto'>
+              {catalog.name}
+            </span>
           </h4>
           {/* stopPropagation on the trigger wrapper so opening
               the menu doesn't also browse the catalog.
@@ -272,7 +283,11 @@ function CatalogCard({
         )}
 
         {/* URL — quieter, mono-ish */}
-        <p className='text-base-content/55 truncate text-[11px]' title={catalog.url}>
+        <p
+          className='text-base-content/55 truncate text-[11px] rtl:text-right'
+          title={catalog.url}
+          dir='ltr'
+        >
           {catalog.url}
         </p>
 
@@ -547,7 +562,10 @@ export function CatalogManager({ inSubPage = false }: CatalogManagerProps = {}) 
         username: newCatalog.username || undefined,
         password: newCatalog.password || undefined,
         customHeaders,
-        autoDownload: newCatalog.autoDownload || undefined,
+        // Explicit false: a field left out of the synced row keeps its old
+        // value on the server, which the next pull would bring back.
+        autoDownload: newCatalog.autoDownload,
+        redownloadUpdated: newCatalog.redownloadUpdated,
         allowSelfSignedCert: newCatalog.allowSelfSignedCert,
       });
     } else {
@@ -560,6 +578,7 @@ export function CatalogManager({ inSubPage = false }: CatalogManagerProps = {}) 
         password: newCatalog.password || undefined,
         customHeaders,
         autoDownload: newCatalog.autoDownload || undefined,
+        redownloadUpdated: newCatalog.redownloadUpdated || undefined,
         allowSelfSignedCert: newCatalog.allowSelfSignedCert,
       });
     }
@@ -584,6 +603,7 @@ export function CatalogManager({ inSubPage = false }: CatalogManagerProps = {}) 
       customHeadersInput: formatCustomHeadersInput(catalog.customHeaders),
       proxyConsent: false,
       autoDownload: catalog.autoDownload || false,
+      redownloadUpdated: catalog.redownloadUpdated || false,
       allowSelfSignedCert: allowsSelfSignedCert(catalog),
     });
     setEditingCatalogId(catalog.id);
@@ -765,12 +785,14 @@ export function CatalogManager({ inSubPage = false }: CatalogManagerProps = {}) 
                     className='flex w-full min-w-0 items-center gap-1.5 rounded-xs text-start text-sm font-semibold transition-colors duration-150 hover:underline focus-visible:underline focus-visible:outline-hidden'
                   >
                     {catalog.icon && <span className='shrink-0'>{catalog.icon}</span>}
-                    <span className='truncate'>{catalog.name}</span>
+                    <span className='truncate' dir='auto'>
+                      {catalog.name}
+                    </span>
                   </button>
                 </h4>
                 {catalog.description && (
                   <p className='text-base-content/70 line-clamp-2 text-xs leading-relaxed'>
-                    {catalog.description}
+                    {_(catalog.description)}
                   </p>
                 )}
                 <div className='border-base-200 mt-auto flex items-center justify-end gap-1 border-t pt-3'>
@@ -786,7 +808,7 @@ export function CatalogManager({ inSubPage = false }: CatalogManagerProps = {}) 
                     className='hover:bg-base-200 focus-visible:ring-base-content/15 inline-flex items-center gap-0.5 rounded-md px-2 py-1 text-xs font-medium transition-colors duration-150 focus-visible:outline-hidden focus-visible:ring-2'
                   >
                     {_('Browse')}
-                    <MdChevronRight className='h-4 w-4' />
+                    <MdChevronRight className='h-4 w-4 rtl:-scale-x-100' />
                   </button>
                 </div>
               </div>
@@ -839,7 +861,8 @@ export function CatalogManager({ inSubPage = false }: CatalogManagerProps = {}) 
                       setUrlError('');
                     }}
                     placeholder='https://example.com/opds'
-                    className='input eink-bordered placeholder:text-sm'
+                    dir='ltr'
+                    className='input eink-bordered placeholder:text-sm rtl:text-right'
                     disabled={isValidating}
                     required
                   />
@@ -905,14 +928,14 @@ export function CatalogManager({ inSubPage = false }: CatalogManagerProps = {}) 
                         setProxyConsentError('');
                       }}
                       placeholder={_('Password')}
-                      className='input eink-bordered w-full pr-10 placeholder:text-sm'
+                      className='input eink-bordered w-full pe-10 placeholder:text-sm'
                       disabled={isValidating}
                       autoComplete='current-password'
                     />
                     <button
                       type='button'
                       onClick={() => setShowPassword(!showPassword)}
-                      className='btn btn-ghost btn-sm btn-square absolute right-1 top-1/2 -translate-y-1/2'
+                      className='btn btn-ghost btn-sm btn-square absolute end-1 top-1/2 -translate-y-1/2'
                       tabIndex={-1}
                     >
                       {showPassword ? (
@@ -939,6 +962,7 @@ export function CatalogManager({ inSubPage = false }: CatalogManagerProps = {}) 
                       'CF-Access-Client-Id': 'your-client-id',
                       'CF-Access-Client-Secret': 'your-client-secret',
                     })}
+                    dir='ltr'
                     className='textarea eink-bordered font-mono text-sm placeholder:text-xs'
                     rows={4}
                     disabled={isValidating}
@@ -1016,6 +1040,28 @@ export function CatalogManager({ inSubPage = false }: CatalogManagerProps = {}) 
                     </div>
                   </label>
                 </div>
+
+                {newCatalog.autoDownload && (
+                  <div className='flex flex-col'>
+                    <label className='flex cursor-pointer select-none items-center justify-start gap-3 p-0'>
+                      <input
+                        type='checkbox'
+                        className='toggle toggle-sm toggle-primary'
+                        checked={newCatalog.redownloadUpdated}
+                        onChange={(e) =>
+                          setNewCatalog({ ...newCatalog, redownloadUpdated: e.target.checked })
+                        }
+                        disabled={isValidating}
+                      />
+                      <div>
+                        <span className='text-sm'>{_('Download updated items again')}</span>
+                        <p className='text-base-content/60 text-xs'>
+                          {_('Download a publication again when the catalog marks it as updated')}
+                        </p>
+                      </div>
+                    </label>
+                  </div>
+                )}
 
                 <div className='modal-action gap-3'>
                   <button

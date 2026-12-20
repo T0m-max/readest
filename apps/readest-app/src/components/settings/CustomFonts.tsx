@@ -143,7 +143,9 @@ const CustomFonts: React.FC<CustomFontsProps> = ({ bookKey, onBack }) => {
         cloudFonts.map(
           async (font) =>
             (await runFileFontDownload(envConfig, font)) ||
-            (await queueReplicaBinaryDownload('font', font)),
+            (await queueReplicaBinaryDownload('font', font)) ||
+            // Listed before its backend's Sync Custom Fonts was turned off (#7965).
+            (await runFileFontDownload(envConfig, font, true)),
         ),
       ).finally(() => setFileDownload((shown) => (shown?.selection === selection ? null : shown)));
       if (!queued.some(Boolean)) {
@@ -337,7 +339,7 @@ const CustomFonts: React.FC<CustomFontsProps> = ({ bookKey, onBack }) => {
                 {isDeleteMode && (
                   <button
                     onClick={() => handleDeleteFamily(family)}
-                    className='btn btn-ghost btn-xs absolute right-[-10px] top-[-10px] h-6 min-h-0 w-6 p-0 hover:bg-transparent'
+                    className='btn btn-ghost btn-xs absolute end-[-10px] top-[-10px] h-6 min-h-0 w-6 p-0 hover:bg-transparent'
                     title={_('Delete Font')}
                   >
                     <IoMdCloseCircleOutline className='text-base-content/75 h-6 w-6' />

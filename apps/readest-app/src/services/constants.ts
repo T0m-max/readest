@@ -19,6 +19,7 @@ import {
 } from '@/types/book';
 import {
   HardcoverSettings,
+  NeoDBSettings,
   PageboundSettings,
   BookOrbitSettings,
   GrimmorySettings,
@@ -34,9 +35,15 @@ import {
   GoogleDriveSettings,
   S3Settings,
   OneDriveSettings,
+  DropboxSettings,
   ICloudSettings,
 } from '@/types/settings';
-import { UserStorageQuota, UserDailyTranslationQuota, UserDailyTTSQuota } from '@/types/quota';
+import {
+  UserQuota,
+  UserStorageQuota,
+  UserDailyTranslationQuota,
+  UserDailyTTSQuota,
+} from '@/types/quota';
 import { getDefaultMaxBlockSize, getDefaultMaxInlineSize } from '@/utils/config';
 import { stubTranslation as _ } from '@/utils/misc';
 import { DEFAULT_AI_SETTINGS } from './ai/constants';
@@ -70,6 +77,8 @@ export const SUPPORTED_BOOK_EXTS = [
   'pdf',
   'txt',
   'md',
+  // A zipped TextBundle; a plain .zip of Markdown comes in under 'zip'.
+  'textpack',
   'html',
   'htm',
   'mhtml',
@@ -152,6 +161,17 @@ export const DEFAULT_PAGEBOUND_SETTINGS = {
   autoSync: false,
 } as PageboundSettings;
 
+export const NEODB_DEFAULT_SERVER = 'https://neodb.social';
+
+export const DEFAULT_NEODB_SETTINGS = {
+  enabled: false,
+  server: NEODB_DEFAULT_SERVER,
+  accessToken: '',
+  username: '',
+  lastSyncedAt: 0,
+  autoSync: false,
+} as NeoDBSettings;
+
 export const NOTION_API_BASE_URL = 'https://api.notion.com/v1';
 export const NOTION_API_VERSION = '2026-03-11';
 
@@ -177,6 +197,7 @@ export const DEFAULT_WEBDAV_SETTINGS = {
   syncProgress: true,
   syncNotes: true,
   syncBooks: false,
+  syncFonts: true,
   strategy: 'silent',
   deviceId: '',
   lastSyncedAt: 0,
@@ -187,6 +208,7 @@ export const DEFAULT_GOOGLE_DRIVE_SETTINGS = {
   syncProgress: true,
   syncNotes: true,
   syncBooks: false,
+  syncFonts: true,
   strategy: 'silent',
   deviceId: '',
   lastSyncedAt: 0,
@@ -202,6 +224,7 @@ export const DEFAULT_S3_SETTINGS = {
   syncProgress: true,
   syncNotes: true,
   syncBooks: false,
+  syncFonts: true,
   strategy: 'silent',
   deviceId: '',
   lastSyncedAt: 0,
@@ -212,6 +235,7 @@ export const DEFAULT_ONEDRIVE_SETTINGS = {
   syncProgress: true,
   syncNotes: true,
   syncBooks: false,
+  syncFonts: true,
   strategy: 'silent',
   deviceId: '',
   lastSyncedAt: 0,
@@ -222,10 +246,22 @@ export const DEFAULT_ICLOUD_SETTINGS = {
   syncProgress: true,
   syncNotes: true,
   syncBooks: false,
+  syncFonts: true,
   strategy: 'silent',
   deviceId: '',
   lastSyncedAt: 0,
 } as ICloudSettings;
+
+export const DEFAULT_DROPBOX_SETTINGS = {
+  enabled: false,
+  syncProgress: true,
+  syncNotes: true,
+  syncBooks: false,
+  syncFonts: true,
+  strategy: 'silent',
+  deviceId: '',
+  lastSyncedAt: 0,
+} as DropboxSettings;
 
 export const DEFAULT_SYSTEM_SETTINGS: Partial<SystemSettings> = {
   keepLogin: false,
@@ -258,18 +294,23 @@ export const DEFAULT_SYSTEM_SETTINGS: Partial<SystemSettings> = {
   telemetryEnabled: true,
   discordRichPresenceEnabled: false,
   libraryViewMode: 'grid',
+  opdsViewMode: 'grid',
   librarySortBy: LibrarySortByType.Updated,
   librarySortAscending: false,
   librarySortByAuto: true,
   libraryThenSortBy: 'none',
   libraryThenSortAscending: true,
   libraryGroupBy: LibraryGroupByType.Group,
+  libraryGroupByExpanded: false,
+  librarySortByExpanded: false,
   libraryCoverFit: 'crop',
   libraryAutoColumns: true,
   libraryColumns: 6,
   librarySkeuomorphicCovers: false,
   libraryHideCovers: false,
   libraryRecentShelfEnabled: false,
+  libraryBookDetailsPinned: false,
+  libraryBookDetailsWidth: 480,
 
   metadataSeriesCollapsed: false,
   metadataOthersCollapsed: false,
@@ -293,6 +334,7 @@ export const DEFAULT_SYSTEM_SETTINGS: Partial<SystemSettings> = {
   readwise: DEFAULT_READWISE_SETTINGS,
   hardcover: DEFAULT_HARDCOVER_SETTINGS,
   pagebound: DEFAULT_PAGEBOUND_SETTINGS,
+  neodb: DEFAULT_NEODB_SETTINGS,
   notion: DEFAULT_NOTION_SETTINGS,
   obsidian: DEFAULT_OBSIDIAN_SETTINGS,
   webdav: DEFAULT_WEBDAV_SETTINGS,
@@ -300,6 +342,7 @@ export const DEFAULT_SYSTEM_SETTINGS: Partial<SystemSettings> = {
   s3: DEFAULT_S3_SETTINGS,
   onedrive: DEFAULT_ONEDRIVE_SETTINGS,
   icloud: DEFAULT_ICLOUD_SETTINGS,
+  dropbox: DEFAULT_DROPBOX_SETTINGS,
   aiSettings: DEFAULT_AI_SETTINGS,
 
   lastSyncedAtBooks: 0,
@@ -440,6 +483,7 @@ export const DEFAULT_BOOK_STYLE: BookStyle = {
   textIndent: 0,
   fullJustification: true,
   hyphenation: true,
+  removeBlankLines: false,
   theme: 'light',
   backgroundTextureId: 'none',
   backgroundOpacity: 0.6,
@@ -549,6 +593,8 @@ export const DEFAULT_VIEW_CONFIG: ViewConfig = {
   readingRulerStyle: 'band',
   readingRulerLineColor: '#808080',
   readingRulerLineThickness: 2,
+
+  xraySpoilerFree: true,
 };
 
 export const DEFAULT_TTS_CONFIG: TTSConfig = {
@@ -564,6 +610,7 @@ export const DEFAULT_TTS_CONFIG: TTSConfig = {
   ttsPlayerStyle: 'full',
   ttsSkipInlineAnnotations: false,
   ttsPauseAfterSentence: false,
+  ttsHideTextAhead: false,
 };
 
 export const DEFAULT_TRANSLATOR_CONFIG: TranslatorConfig = {
@@ -577,6 +624,8 @@ export const DEFAULT_TRANSLATOR_CONFIG: TranslatorConfig = {
   translationFontStyle: 'normal',
   translationFontSize: 1,
   translationColor: '',
+  translationOpacity: 1,
+  hideEmbeddedTranslation: false,
 };
 
 export const DEFAULT_NOTE_EXPORT_CONFIG: NoteExportConfig = {
@@ -608,9 +657,11 @@ export const DEFAULT_NOTE_EXPORT_CONFIG: NoteExportConfig = {
 export const DEFAULT_ANNOTATOR_CONFIG: AnnotatorConfig = {
   enableAnnotationQuickActions: true,
   annotationQuickAction: null,
+  showInstantDrawButton: true,
   keepSelectionAfterLookup: false,
   annotationToolbarItems: DEFAULT_ANNOTATION_TOOLBAR_ITEMS,
   copyToNotebook: false,
+  copyWithCitation: false,
   noteExportConfig: DEFAULT_NOTE_EXPORT_CONFIG,
 };
 
@@ -1061,6 +1112,10 @@ export const MAX_FONT_SIZE = 120;
 export const MIN_FONT_SIZE = 8;
 export const FONT_SIZE_STEP = 1;
 
+// Settings > Language > Translated Text > Opacity, and its shortcuts.
+export const MIN_TRANSLATION_OPACITY = 0.1;
+export const TRANSLATION_OPACITY_STEP = 0.1;
+
 export const MAX_CONTRAST = 300;
 export const MIN_CONTRAST = 50;
 export const CONTRAST_STEP = 10;
@@ -1069,7 +1124,7 @@ export const CONTRAST_STEP = 10;
 export const AUTO_SCROLL_BASE_PX_PER_SEC = 20;
 export const MAX_AUTO_SCROLL_SPEED = 500;
 export const MIN_AUTO_SCROLL_SPEED = 25;
-export const AUTO_SCROLL_SPEED_STEP = 25;
+export const AUTO_SCROLL_SPEED_STEP = 5;
 
 export const SHOW_UNREAD_STATUS_BADGE = false;
 
@@ -1087,11 +1142,24 @@ export const DEFAULT_DAILY_TRANSLATION_QUOTA: UserDailyTranslationQuota = {
   purchase: 0,
 };
 
+// Devices a Free account syncs on; every other plan has no limit.
+export const FREE_PLAN_DEVICE_LIMIT = 3;
+
 export const DEFAULT_DAILY_TTS_QUOTA: UserDailyTTSQuota = {
   free: 0,
   plus: 500_000,
   pro: 1_000_000,
   purchase: 0,
+};
+
+// Readest Cloud AI credits a week (X-Ray and the Context Dictionary). A credit
+// is 10,000 tokens, an output token counting as 5. A one-time purchase gets
+// Free's: AI costs every month, which a one-time payment doesn't fund.
+export const WEEKLY_AI_CREDITS: UserQuota = {
+  free: 5,
+  plus: 50,
+  pro: 200,
+  purchase: 5,
 };
 
 // Readest Voice previews: one sample of at most this many characters, open to

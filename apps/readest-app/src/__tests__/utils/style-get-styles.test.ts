@@ -15,6 +15,7 @@ import {
   TEXT_SELECTED_CLASS,
   ThemeCode,
 } from '@/utils/style';
+import { getOSPlatform } from '@/utils/misc';
 import { CustomFont } from '@/styles/fonts';
 import { ViewSettings } from '@/types/book';
 import {
@@ -129,6 +130,27 @@ describe('getFontStyles branches (via getStyles)', () => {
     const css = getStyles(vs, theme);
     expect(css).toContain(':where(html)');
     expect(css).toMatch(/:where\(html\)\s*\{\s*font-family: var\(--serif\)/);
+  });
+
+  // Linux fonts such as DejaVu Sans carry black-and-white glyphs for emoji like
+  // 😭, and Chromium drew them in place of the color emoji font while 💀, which
+  // DejaVu lacks, came out in color (#8690). Only Linux gets the rule.
+  it('renders default-emoji characters with Unicode presentation on Linux only (#8690)', () => {
+    const vs = makeViewSettings({ overrideFont: false, defaultFont: 'Serif' });
+    try {
+      vi.mocked(getOSPlatform).mockReturnValue('linux');
+      const css = getStyles(vs, theme);
+      expect(
+        css.split('@layer emoji-presentation { * { font-variant-emoji: unicode !important; } }'),
+      ).toHaveLength(2);
+      expect(css.match(/font-variant-emoji/g)).toHaveLength(1);
+      for (const platform of ['macos', 'windows', 'ios', 'android'] as const) {
+        vi.mocked(getOSPlatform).mockReturnValue(platform);
+        expect(getStyles(vs, theme)).not.toContain('font-variant-emoji');
+      }
+    } finally {
+      vi.mocked(getOSPlatform).mockReturnValue('macos');
+    }
   });
 
   // The monospace injection is zero-specificity too, so a book's own code font
@@ -787,6 +809,28 @@ describe('getColorStyles branches (via getStyles)', () => {
     expect(css).toContain('color: #ff6600 !important');
   });
 
+  it('sets --override-text-color only with overrideColor in dark mode (#8697)', () => {
+    const dark = makeThemeCode({
+      isDarkMode: true,
+      bg: '#1a1a1a',
+      fg: '#e0e0e0',
+      primary: '#ff6600',
+    });
+    const css = getStyles(makeViewSettings({ overrideColor: true }), dark);
+    expect(css).toMatch(/html \{[^}]*--override-text-color: #e0e0e0;/);
+    expect(css).toMatch(/a:any-link \{[^}]*--override-text-color: #ff6600;/);
+    for (const [overrideColor, isDarkMode] of [
+      [false, true],
+      [true, false],
+      [false, false],
+    ]) {
+      const theme = makeThemeCode({ ...dark, isDarkMode });
+      expect(getStyles(makeViewSettings({ overrideColor }), theme)).not.toContain(
+        '--override-text-color',
+      );
+    }
+  });
+
   it('does not apply lightblue link color in light mode', () => {
     const vs = makeViewSettings({ overrideColor: false });
     const theme = makeThemeCode({ isDarkMode: false });
@@ -865,10 +909,19 @@ describe('getColorStyles branches (via getStyles)', () => {
     expect(css).toMatch(/svg,\s*img\s*\{[^}]*background-color:\s*transparent\s*!important/);
   });
 
-  it('applies screen blend mode for inline images in dark mode', () => {
+  it('draws inline images as ink in the text color in dark mode (#7981)', () => {
     const vs = makeViewSettings();
     const theme = makeThemeCode({ isDarkMode: true, bg: '#1a1a1a', fg: '#e0e0e0' });
     const css = getStyles(vs, theme);
+    expect(css).toContain('filter: url(#readest-dark-monochrome-e0e0e0);');
+    expect(css).toContain('mix-blend-mode: normal');
+  });
+
+  it('keeps screen blending for inline images when inverting images in dark mode', () => {
+    const vs = makeViewSettings({ invertImgColorInDark: true });
+    const theme = makeThemeCode({ isDarkMode: true, bg: '#1a1a1a', fg: '#e0e0e0' });
+    const css = getStyles(vs, theme);
+    expect(css).not.toContain('readest-dark-monochrome');
     expect(css).toContain('mix-blend-mode: screen');
   });
 
@@ -970,7 +1023,14 @@ describe('translated text style (via getStyles)', () => {
 // ---------------------------------------------------------------------------
 describe('getRubyStyles branches (via getStyles)', () => {
   const theme = makeThemeCode();
+  const rubyBlock = (css: string) => css.match(/ruby\.wl-gloss\s*\{([^}]*)\}/)?.[1] ?? '';
   const rtBlock = (css: string) => css.match(/ruby\.wl-gloss\s*>\s*rt\s*\{([^}]*)\}/)?.[1] ?? '';
+
+  it('keeps glossed words unbroken and centered under their hint (#7880)', () => {
+    const block = rubyBlock(getStyles(makeViewSettings(), theme));
+    expect(block).toMatch(/white-space:\s*nowrap/);
+    expect(block).toMatch(/ruby-align:\s*center/);
+  });
 
   it('defaults the gloss to 0.5em and muted (opacity 0.7, no color override)', () => {
     const block = rtBlock(getStyles(makeViewSettings(), theme));

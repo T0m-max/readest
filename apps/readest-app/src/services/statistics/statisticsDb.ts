@@ -1,8 +1,16 @@
 import type { AppService } from '@/types/system';
 import type { DatabaseService, DatabaseRow } from '@/types/database';
-import { DEFAULT_STATS_TRACKING_CONFIG } from '@/types/statistics';
-import type { BookStats, PageStatEvent, StatBook } from '@/types/statistics';
+import { DEFAULT_STATS_TRACKING_CONFIG, MAX_READING_SPEED_SAMPLE_MS } from '@/types/statistics';
+import type {
+  BookStats,
+  PageSpeed,
+  PageStatEvent,
+  ReadingSpeed,
+  ReadingSpeedSample,
+  StatBook,
+} from '@/types/statistics';
 import type { BookQuarterHourDuration } from './readingStats';
+import type { BookReadingSpeed, ReadingSpeedQuarter } from './readingSpeedStats';
 
 interface BookRow extends DatabaseRow {
   id: number;
@@ -20,6 +28,39 @@ type CursorKey = 'push' | 'pull' | 'bookorbit-push' | `grimmory-push:${string}`;
 // Readest caps one page visit at this, so a longer event spans several pages
 // (a CrossPoint session recorded in whole percents) and says nothing about pace.
 const MAX_PAGE_SECONDS = DEFAULT_STATS_TRACKING_CONFIG.maxEventSeconds;
+
+const isPositiveInt = (v: unknown): v is number => Number.isSafeInteger(v) && (v as number) > 0;
+
+const isPageSpeed = (s: unknown): s is PageSpeed => {
+  const { lang, unit, count, durationMs, startTimeMs } = (s ?? {}) as Partial<PageSpeed>;
+  return (
+    typeof lang === 'string' &&
+    (unit === 'words' || unit === 'characters') &&
+    isPositiveInt(count) &&
+    isPositiveInt(durationMs) &&
+    isPositiveInt(startTimeMs)
+  );
+};
+
+/**
+ * The speed in a page event's `ext` (#8023). Other devices and clients write
+ * it, so an entry this can't read is dropped.
+ */
+export const readPageSpeed = (ext: unknown): PageSpeed[] | undefined => {
+  const speed = (ext as { speed?: unknown } | null)?.speed;
+  if (!Array.isArray(speed)) return undefined;
+  const valid = speed.filter(isPageSpeed).map(({ lang, unit, count, durationMs, startTimeMs }) => ({
+    lang,
+    unit,
+    count,
+    durationMs,
+    startTimeMs,
+  }));
+  return valid.length ? valid : undefined;
+};
+
+const speedOf = (ext: unknown) =>
+  typeof ext === 'string' ? readPageSpeed(JSON.parse(ext)) : undefined;
 
 /**
  * Per-tab singleton open promise. OPFS permits only ONE access handle per file
@@ -121,17 +162,18 @@ export class StatisticsDb {
     return rows[0]!.id;
   }
 
-  async insertPageEvent(
-    idBook: number,
-    e: { page: number; startTime: number; duration: number; totalPages: number },
-  ): Promise<void> {
-    await this.db.execute(
-      `INSERT INTO page_stat_data (id_book, page, start_time, duration, total_pages)
-       VALUES (?, ?, ?, ?, ?)
-       ON CONFLICT(id_book, page, start_time)
-       DO UPDATE SET duration = max(duration, excluded.duration), total_pages = excluded.total_pages`,
-      [idBook, e.page, e.startTime, e.duration, e.totalPages],
-    );
+  async insertPageEvent(idBook: number, e: Omit<PageStatEvent, 'bookMd5' | 'speed'>) {
+    await this.insertEvents([{ ...e, idBook, bookMd5: '' }]);
+  }
+
+  /** Each statement is a native call, so rows share one up to SQLite's 999 parameters. */
+  private async insertRows(insert: string, rows: unknown[][], conflict: string) {
+    const size = Math.floor(999 / (rows[0]?.length ?? 1));
+    for (let i = 0; i < rows.length; i += size) {
+      const batch = rows.slice(i, i + size);
+      const values = batch.map((row) => `(${row.map(() => '?').join(', ')})`).join(', ');
+      await this.db.execute(`${insert} VALUES ${values} ${conflict}`, batch.flat());
+    }
   }
 
   async recomputeBookTotals(idBook: number): Promise<void> {
@@ -236,36 +278,104 @@ export class StatisticsDb {
     return rows[0] ?? { seconds: 0, books: 0, pages: 0 };
   }
 
-  async getBookByMd5(md5: string): Promise<BookRow | null> {
-    const rows = await this.db.select<BookRow>(`SELECT * FROM book WHERE md5 = ? LIMIT 1`, [md5]);
-    return rows[0] ?? null;
+  /**
+   * Keep the speed samples a page event carries: as the event's ext, and as
+   * rows for the speed queries, each dated by its own start (a page can carry
+   * one that started before it). Every device does this for every event it
+   * holds, so one it already has, such as its own coming back from the
+   * server, meets the same keys and changes nothing.
+   */
+  private async insertEvents(events: (PageStatEvent & { idBook: number })[]): Promise<void> {
+    await this.insertRows(
+      'INSERT INTO page_stat_data (id_book, page, start_time, duration, total_pages)',
+      events.map((e) => [e.idBook, e.page, e.startTime, e.duration, e.totalPages]),
+      `ON CONFLICT(id_book, page, start_time)
+       DO UPDATE SET duration = max(duration, excluded.duration), total_pages = excluded.total_pages`,
+    );
+    const timed = events.filter((e) => e.speed?.length);
+    await this.insertRows(
+      'INSERT INTO readest_page_ext (book_hash, page, start_time, ext)',
+      timed.map((e) => [e.bookMd5, e.page, e.startTime, JSON.stringify({ speed: e.speed })]),
+      'ON CONFLICT DO NOTHING',
+    );
+    await this.insertRows(
+      'INSERT INTO readest_reading_speed (start_time_ms, book_md5, unit, count, duration_ms, lang)',
+      timed.flatMap((e) =>
+        e.speed!.map((s) => [s.startTimeMs, e.bookMd5, s.unit, s.count, s.durationMs, s.lang]),
+      ),
+      'ON CONFLICT DO NOTHING',
+    );
+  }
+
+  async getReadingSpeedSamples(startMs: number, endMs: number): Promise<ReadingSpeedSample[]> {
+    return this.db.select<ReadingSpeedSample>(
+      `SELECT start_time_ms AS startTimeMs, lang, unit, count, duration_ms AS durationMs
+       FROM readest_reading_speed
+       WHERE start_time_ms >= ? AND start_time_ms < ? AND start_time_ms + duration_ms > ?`,
+      [startMs - MAX_READING_SPEED_SAMPLE_MS, endMs, startMs],
+    );
+  }
+
+  async getReadingSpeedTotals(): Promise<ReadingSpeed[]> {
+    return this.db.select<ReadingSpeed>(
+      `SELECT unit, SUM(count) AS count, SUM(duration_ms) AS durationMs
+       FROM readest_reading_speed GROUP BY unit ORDER BY unit`,
+    );
   }
 
   /**
-   * Ensure a book row exists for an event whose metadata record isn't in the
-   * current batch (paged pull can deliver an event before its `stat_books`
-   * record). Unlike `upsertBook`, this NEVER overwrites an existing real title
-   * with the hash placeholder — the real record, arriving in any page, wins.
+   * Speed in each quarter hour (`start_time_ms / 900000`), book and language,
+   * folded into local days in JS. Per book, so speed with no language can be
+   * shown as its book's.
    */
-  private async ensureBookId(bookMd5: string): Promise<number> {
-    const existing = await this.db.select<BookRow>(`SELECT id FROM book WHERE md5 = ? LIMIT 1`, [
-      bookMd5,
-    ]);
-    if (existing[0]) return existing[0].id;
-    return this.upsertBook({ bookMd5, title: bookMd5, authors: '' });
+  async getReadingSpeedQuarters(): Promise<ReadingSpeedQuarter[]> {
+    return this.db.select<ReadingSpeedQuarter>(
+      `SELECT start_time_ms / 900000 AS quarter, book_md5 AS md5, lang, unit,
+              SUM(count) AS count, SUM(duration_ms) AS durationMs
+       FROM readest_reading_speed GROUP BY quarter, book_md5, lang, unit
+       ORDER BY quarter, lang, unit, book_md5`,
+    );
+  }
+
+  /** Each book's speed in each language, most recently read first. */
+  async getBookReadingSpeeds(): Promise<BookReadingSpeed[]> {
+    return this.db.select<BookReadingSpeed>(
+      // KOReader keys book rows on (title, authors, md5): join the first row of
+      // each md5 only, so a book with two rows isn't counted twice.
+      `SELECT r.book_md5 AS md5, COALESCE(b.title, r.book_md5) AS title,
+              COALESCE(b.authors, '') AS authors, r.lang AS lang, r.unit AS unit,
+              SUM(r.count) AS count, SUM(r.duration_ms) AS durationMs,
+              MAX(r.start_time_ms + r.duration_ms) AS lastRead
+       FROM readest_reading_speed r
+       LEFT JOIN (SELECT md5, MIN(id) AS id FROM book GROUP BY md5) f ON f.md5 = r.book_md5
+       LEFT JOIN book b ON b.id = f.id
+       GROUP BY r.book_md5, r.lang, r.unit ORDER BY lastRead DESC`,
+    );
+  }
+
+  async getBookByMd5(md5: string): Promise<BookRow | null> {
+    const rows = await this.db.select<BookRow>(`SELECT * FROM book WHERE md5 = ? LIMIT 1`, [md5]);
+    return rows[0] ?? null;
   }
 
   /** Events with start_time > cursor, joined to their md5, for pushing. */
   async getEventsForPush(
     sinceStartTime: number,
   ): Promise<{ events: PageStatEvent[]; books: StatBook[] }> {
-    const rows = await this.db.select<DatabaseRow>(
-      `SELECT b.md5 AS bookMd5, b.title AS title, b.authors AS authors,
-              p.page AS page, p.start_time AS startTime, p.duration AS duration, p.total_pages AS totalPages
+    // Under the write lock: an event and its speed are saved in two statements,
+    // and a push that read the event alone would move its cursor past the speed.
+    const rows = await this.exclusive(() =>
+      this.db.select<DatabaseRow>(
+        `SELECT b.md5 AS bookMd5, b.title AS title, b.authors AS authors,
+              p.page AS page, p.start_time AS startTime, p.duration AS duration,
+              p.total_pages AS totalPages, x.ext AS ext
        FROM page_stat_data p JOIN book b ON b.id = p.id_book
+       LEFT JOIN readest_page_ext x
+         ON x.book_hash = b.md5 AND x.page = p.page AND x.start_time = p.start_time
        WHERE p.start_time > ?
        ORDER BY p.start_time ASC`,
-      [sinceStartTime],
+        [sinceStartTime],
+      ),
     );
     const events: PageStatEvent[] = rows.map((r) => ({
       bookMd5: String(r['bookMd5']),
@@ -273,6 +383,7 @@ export class StatisticsDb {
       startTime: Number(r['startTime']),
       duration: Number(r['duration']),
       totalPages: Number(r['totalPages']),
+      speed: speedOf(r['ext']),
     }));
     const bookMap = new Map<string, StatBook>();
     for (const r of rows) {
@@ -293,13 +404,13 @@ export class StatisticsDb {
   // one's still-open BEGIN ("cannot start a transaction within a transaction",
   // Sentry READEST-N). The per-op native lock can't make a multi-statement
   // transaction atomic on its own, so pulls and deletions run one at a time.
-  private async exclusive(work: () => Promise<void>): Promise<void> {
+  private async exclusive<T>(work: () => Promise<T>): Promise<T> {
     const prev = this.writeLock;
     let release!: () => void;
     this.writeLock = new Promise<void>((resolve) => (release = resolve));
     await prev;
     try {
-      await work();
+      return await work();
     } finally {
       release();
     }
@@ -323,21 +434,28 @@ export class StatisticsDb {
     await this.exclusive(() => this.deleteEventsBefore(md5, Number.MAX_SAFE_INTEGER));
   }
 
-  /** Every page event of a book, oldest first. */
+  /** Every page event of a book with its speed, oldest first. */
   async getBookEvents(md5: string): Promise<PageStatEvent[]> {
+    return this.exclusive(() => this.selectBookEvents(md5));
+  }
+
+  private async selectBookEvents(md5: string): Promise<PageStatEvent[]> {
     const rows = await this.db.select<{
       page: number;
       startTime: number;
       duration: number;
       totalPages: number;
+      ext: string | null;
     }>(
       `SELECT p.page AS page, p.start_time AS startTime, p.duration AS duration,
-              p.total_pages AS totalPages
+              p.total_pages AS totalPages, x.ext AS ext
        FROM page_stat_data p JOIN book b ON b.id = p.id_book
+       LEFT JOIN readest_page_ext x
+         ON x.book_hash = b.md5 AND x.page = p.page AND x.start_time = p.start_time
        WHERE b.md5 = ? ORDER BY p.start_time, p.page`,
       [md5],
     );
-    return rows.map((r) => ({ bookMd5: md5, ...r }));
+    return rows.map(({ ext, ...r }) => ({ bookMd5: md5, ...r, speed: speedOf(ext) }));
   }
 
   /**
@@ -349,13 +467,10 @@ export class StatisticsDb {
    * deletion or pull in progress: run between them, the events could go to a
    * row that is then deleted, or be deleted without being merged.
    */
-  async recordEvents(
-    book: StatBook,
-    events: { page: number; startTime: number; duration: number; totalPages: number }[],
-  ): Promise<void> {
+  async recordEvents(book: StatBook, events: Omit<PageStatEvent, 'bookMd5'>[]): Promise<void> {
     await this.exclusive(async () => {
       const id = await this.upsertBook(book);
-      for (const e of events) await this.insertPageEvent(id, e);
+      await this.insertEvents(events.map((e) => ({ ...e, idBook: id, bookMd5: book.bookMd5 })));
       await this.recomputeBookTotals(id);
     });
   }
@@ -364,10 +479,18 @@ export class StatisticsDb {
     await this.exclusive(async () => {
       await this.db.execute('BEGIN');
       try {
-        const events = await this.getBookEvents(source);
+        const events = await this.selectBookEvents(source);
         const id = await this.upsertBook(target);
-        for (const e of events) await this.insertPageEvent(id, e);
+        await this.insertEvents(events.map((e) => ({ ...e, idBook: id, bookMd5: target.bookMd5 })));
         await this.recomputeBookTotals(id);
+        // Speed saved before it rode on page events (#8023), and a sample both
+        // hold at the same moment stays once, like a page event.
+        await this.db.execute(
+          `INSERT INTO readest_reading_speed (start_time_ms, book_md5, unit, count, duration_ms, lang)
+           SELECT start_time_ms, ?, unit, count, duration_ms, lang FROM readest_reading_speed
+           WHERE book_md5 = ? ON CONFLICT DO NOTHING`,
+          [target.bookMd5, source],
+        );
         await this.deleteEventsBefore(source, Number.MAX_SAFE_INTEGER);
         await this.db.execute('COMMIT');
       } catch (err) {
@@ -377,8 +500,19 @@ export class StatisticsDb {
     });
   }
 
-  /** Delete a book's events that started before `before`; drop its row once none are left. */
+  /**
+   * Delete a book's events and speed samples that started before `before`;
+   * drop its row once no events are left.
+   */
   private async deleteEventsBefore(md5: string, before: number): Promise<void> {
+    await this.db.execute(
+      `DELETE FROM readest_reading_speed WHERE book_md5 = ? AND start_time_ms < ?`,
+      [md5, Math.min(before * 1000, Number.MAX_SAFE_INTEGER)],
+    );
+    await this.db.execute(`DELETE FROM readest_page_ext WHERE book_hash = ? AND start_time < ?`, [
+      md5,
+      before,
+    ]);
     const rows = await this.db.select<BookRow>(`SELECT id FROM book WHERE md5 = ?`, [md5]);
     for (const { id } of rows) {
       await this.db.execute(`DELETE FROM page_stat_data WHERE id_book = ? AND start_time < ?`, [
@@ -404,18 +538,26 @@ export class StatisticsDb {
       try {
         const idByMd5 = new Map<string, number>();
         for (const b of books) idByMd5.set(b.bookMd5, await this.upsertBook(b));
-        // Books referenced only by events (no metadata record) get a placeholder row.
-        const touched = new Set<number>();
-        for (const e of events) {
-          let id = idByMd5.get(e.bookMd5);
-          if (id === undefined) {
-            id = await this.ensureBookId(e.bookMd5);
-            idByMd5.set(e.bookMd5, id);
-          }
-          await this.insertPageEvent(id, e);
-          touched.add(id);
+        // A paged pull can deliver an event before its book record. Its placeholder
+        // row is named by the hash and never replaces a real title.
+        for (const { bookMd5 } of events) {
+          if (idByMd5.has(bookMd5)) continue;
+          const [row] = await this.db.select<BookRow>('SELECT id FROM book WHERE md5 = ? LIMIT 1', [
+            bookMd5,
+          ]);
+          idByMd5.set(
+            bookMd5,
+            row?.id ?? (await this.upsertBook({ bookMd5, title: bookMd5, authors: '' })),
+          );
         }
-        for (const id of touched) await this.recomputeBookTotals(id);
+        // From another device or a backup: keep only the speed this version can read.
+        const rows = events.map((e) => ({
+          ...e,
+          idBook: idByMd5.get(e.bookMd5)!,
+          speed: readPageSpeed(e),
+        }));
+        await this.insertEvents(rows);
+        for (const id of new Set(rows.map((e) => e.idBook))) await this.recomputeBookTotals(id);
         // A book whose statistics were deleted on another device (#7494).
         for (const b of books) {
           if (b.deletedAt !== undefined) await this.deleteEventsBefore(b.bookMd5, b.deletedAt);

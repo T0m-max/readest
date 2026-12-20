@@ -36,7 +36,11 @@ import {
   useTouchInterceptor,
 } from './useTouchInterceptor';
 import { setFixedLayoutZoom } from './usePagination';
-import { hasReaderOverlay, subscribeReaderOverlays } from '../utils/readerOverlay';
+import {
+  hasReaderOverlay,
+  hasTurnBlockingOverlay,
+  subscribeReaderOverlays,
+} from '../utils/readerOverlay';
 import { eventDispatcher } from '@/utils/event';
 import type { NativeTouchEventType } from '@/types/system';
 
@@ -186,6 +190,12 @@ let pixelCaptureFilterDepth = 0;
 
 const isCapturedSurfaceBlockedByOverlay = () =>
   useSettingsStore.getState().isSettingsDialogOpen || hasReaderOverlay();
+
+// A desktop key or wheel turn captures the page as shown, selection toolbar
+// included, so the reader cell's popups don't drop it to the paginator's
+// slide (#8921). Gestures and warm-ups still wait for them.
+const isDesktopTurnBlockedByOverlay = () =>
+  useSettingsStore.getState().isSettingsDialogOpen || hasTurnBlockingOverlay();
 
 // Transient, non-interactive chrome (for example Toast) must invalidate idle
 // work but must not disable a Slide/Curl gesture while paginator no-swipe is
@@ -397,6 +407,11 @@ export const useCapturedTurn = (bookKey: string, viewRef: React.RefObject<Foliat
     let navigationPending = Promise.resolve();
     const nativePaper =
       getInitializedAppService()?.isAndroidApp || getInitializedAppService()?.isIOSApp;
+    // Native paper keeps captured pages as textures, which would show the
+    // toolbar again after it closes, so it keeps the full gate.
+    const isProgrammaticTurnBlockedByOverlay = nativePaper
+      ? isCapturedSurfaceBlockedByOverlay
+      : isDesktopTurnBlockedByOverlay;
     const bufferedPagesEnabled = () =>
       nativePaper &&
       ['curl', 'flip'].includes(getViewSettings(bookKey)?.pageTurnStyle ?? '') &&
@@ -428,8 +443,9 @@ export const useCapturedTurn = (bookKey: string, viewRef: React.RefObject<Foliat
       // Apple Books), so the capture spans the full cell, not just the
       // text content box.
       getContentRect: () =>
-        // Buffered EPUB sheets exclude app chrome: page counters and controls
-        // stay live, rather than caching the current page's counter on a neighbour.
+        // Buffered EPUB sheets take the renderer box. The running header and
+        // footer paint inside it, so while a neighbour is captured they show
+        // that page (the page preview in FoliateViewer, #8068).
         bufferedPagesEnabled()
           ? view.renderer.getBoundingClientRect()
           : (document.getElementById(`gridcell-${bookKey}`)?.getBoundingClientRect() ?? null),
@@ -477,8 +493,16 @@ export const useCapturedTurn = (bookKey: string, viewRef: React.RefObject<Foliat
       },
       // A modal can open while the native snapshot promise is in flight. The
       // controller rechecks this gate before mounting or navigating so those
-      // pixels can never be replayed by a later turn.
-      isCaptureAllowed: () => !isCapturedSurfaceBlockedByOverlay(),
+      // pixels can never be replayed by a later turn. A programmatic turn
+      // checks the narrower gate it started under.
+      isCaptureAllowed: () =>
+        programmaticTurnsInFlightRef.current.size > 0
+          ? !isProgrammaticTurnBlockedByOverlay()
+          : !isCapturedSurfaceBlockedByOverlay(),
+      isPreviewAllowed: () => {
+        const state = useReaderStore.getState().viewStates[bookKey];
+        return !state?.ttsEnabled && !state?.autoScrollEnabled;
+      },
       onCovered: async (_style, surfaceAlreadyPainted) => {
         // A warm low-alpha surface has already survived a compositor paint.
         // Cold surfaces retain the conservative wait before touching live UI.
@@ -602,6 +626,7 @@ export const useCapturedTurn = (bookKey: string, viewRef: React.RefObject<Foliat
     let preparePaintRaf = 0;
     let prepareNotBefore = 0;
     let cleanedUp = false;
+    let fontsSettledUnderTouch = false;
     const cancelPreparedCaptureSchedule = () => {
       if (prepareTimer !== null) clearTimeout(prepareTimer);
       if (prepareRaf) cancelAnimationFrame(prepareRaf);
@@ -642,6 +667,11 @@ export const useCapturedTurn = (bookKey: string, viewRef: React.RefObject<Foliat
           if (isLayeredTurnTouchActive(bookKey)) {
             schedulePreparedCapture(PREPARED_CAPTURE_DELAY_MS);
             return;
+          }
+          if (fontsSettledUnderTouch) {
+            fontsSettledUnderTouch = false;
+            invalidatePagePixels();
+            controller.invalidatePreparedCapture();
           }
           const appService = getInitializedAppService();
           if (!appService?.isMobileApp && !appService?.isMacOSApp) return;
@@ -721,9 +751,34 @@ export const useCapturedTurn = (bookKey: string, viewRef: React.RefObject<Foliat
       controller.refreshCurrentPage();
       schedulePreparedCapture();
     });
-    const observeOverlays = () => {
+    // An embedded font can change the page's pixels without changing its key,
+    // capture rectangle, or current location. Drop the old sheet on settlement.
+    // Under a finger that would take the surface its turn is about to use and
+    // swallow the swipe, so the first capture after the touch drops it instead.
+    // `loadingdone` also fires when a font fails to load.
+    const fontObservers = new Map<FontFaceSet, AbortController>();
+    const handleBookFontsSettled = () => {
+      if (isLayeredTurnTouchActive(bookKey)) {
+        fontsSettledUnderTouch = true;
+        return;
+      }
+      invalidatePagePixels();
+      invalidateAndSchedulePreparedCapture();
+    };
+    const observeRenderedSurfaces = () => {
       let drawn = false;
+      const renderedFonts = new Set<FontFaceSet>();
       for (const { doc, overlayer } of view.renderer.getContents()) {
+        if (doc?.fonts) {
+          const fonts = doc.fonts;
+          renderedFonts.add(fonts);
+          if (!fontObservers.has(fonts)) {
+            const observer = new AbortController();
+            const { signal } = observer;
+            fonts.addEventListener('loadingdone', handleBookFontsSettled, { signal });
+            fontObservers.set(fonts, observer);
+          }
+        }
         if (controller instanceof NativePageTurn && doc?.body && !canvasDocs.has(doc)) {
           canvasDocs.add(doc);
           canvasObserver.observe(doc.body, { childList: true, subtree: true });
@@ -734,6 +789,11 @@ export const useCapturedTurn = (bookKey: string, viewRef: React.RefObject<Foliat
         overlayObserver.observe(overlay, { childList: true });
         drawn ||= overlay.querySelector(':scope > :not(defs)') !== null;
       }
+      for (const [fonts, observer] of fontObservers) {
+        if (renderedFonts.has(fonts)) continue;
+        observer.abort();
+        fontObservers.delete(fonts);
+      }
       return drawn;
     };
 
@@ -741,10 +801,10 @@ export const useCapturedTurn = (bookKey: string, viewRef: React.RefObject<Foliat
     // Coalesce the renderer's noisy lifecycle into one post-paint capture and
     // discard any result whose generation changed while native work ran.
     const handleCapturedSurfaceChange = (event: Event) => {
-      if (observeOverlays() || event.type !== 'relocate') invalidatePagePixels();
+      if (observeRenderedSurfaces() || event.type !== 'relocate') invalidatePagePixels();
       invalidateAndSchedulePreparedCapture();
     };
-    observeOverlays();
+    observeRenderedSurfaces();
     view.addEventListener('relocate', handleCapturedSurfaceChange);
     view.addEventListener('show-annotation', handleCapturedSurfaceChange);
     view.renderer.addEventListener('stabilized', handleCapturedSurfaceChange);
@@ -865,7 +925,10 @@ export const useCapturedTurn = (bookKey: string, viewRef: React.RefObject<Foliat
         viewSettings && distance === undefined && !boundary && !autoScrolling
           ? getCapturedTurnStyle(viewSettings, isFixedLayout())
           : null;
-      if (!viewSettings || !style || isCapturedSurfaceBlockedByOverlay()) {
+      // A zoom preview holds transforms on the page, and its commit would cancel
+      // an animated turn.
+      const zooming = view.renderer.hasAttribute('pinching');
+      if (!viewSettings || !style || zooming || isProgrammaticTurnBlockedByOverlay()) {
         return forward ? originals.next(distance) : originals.prev(distance);
       }
       const programmaticTurn = Symbol('captured-turn');
@@ -983,6 +1046,7 @@ export const useCapturedTurn = (bookKey: string, viewRef: React.RefObject<Foliat
       resizeObserver?.disconnect();
       document.removeEventListener('visibilitychange', handleVisibilityChange);
       view.removeEventListener('relocate', handleCapturedSurfaceChange);
+      for (const observer of fontObservers.values()) observer.abort();
       overlayObserver.disconnect();
       canvasObserver.disconnect();
       view.removeEventListener('show-annotation', handleCapturedSurfaceChange);

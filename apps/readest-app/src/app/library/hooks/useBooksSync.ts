@@ -16,6 +16,7 @@ import {
 } from '@/services/sync/cloudSyncProvider';
 import { isDemoBook } from '@/services/demoBooks';
 import { isFeedBook } from '@/services/rss/feedBookUrl';
+import { isBookOrbitSyncedBook } from '@/services/bookorbit/librarySync';
 import { ensureFeedBookCover } from '@/services/rss/feedBook';
 import { fetchAbsBookCover } from '@/services/audiobookshelf/librarySync';
 import { runFileLibrarySyncPass } from '@/services/sync/file/runLibrarySync';
@@ -32,8 +33,15 @@ export const useBooksSync = () => {
   const _ = useTranslation();
   const { user } = useAuth();
   const { envConfig, appService } = useEnv();
-  const { library, isSyncing, libraryLoaded } = useLibraryStore();
-  const { setLibrary, setIsSyncing, setSyncProgress } = useLibraryStore();
+  // Field selectors: the library page runs this hook, and a whole-store read
+  // re-rendered the page on each cover thumbnail and sync step (#8489).
+  const library = useLibraryStore((s) => s.library);
+  const isSyncing = useLibraryStore((s) => s.isSyncing);
+  const libraryLoaded = useLibraryStore((s) => s.libraryLoaded);
+  const setLibrary = useLibraryStore((s) => s.setLibrary);
+  const setIsSyncing = useLibraryStore((s) => s.setIsSyncing);
+  const setIsPullingLibrary = useLibraryStore((s) => s.setIsPullingLibrary);
+  const setSyncProgress = useLibraryStore((s) => s.setSyncProgress);
   const { useSyncInited, syncedBooks, syncBooks, lastSyncedAtBooks } = useSync();
   const isPullingRef = useRef(false);
   // A library change that lands while a sync is in flight must not be lost.
@@ -54,7 +62,10 @@ export const useBooksSync = () => {
     const newBooks = library
       // Demo books are the sample shelf we hand anonymous web visitors, not the
       // user's content — they never go to the cloud (issue #5049).
-      .filter((book) => !isDemoBook(book))
+      .filter(
+        (book) =>
+          !isDemoBook(book) && !(isBookOrbitSyncedBook(book) && !book.syncedAt && !book.uploadedAt),
+      )
       .filter(
         (book) =>
           !book.syncedAt ||
@@ -128,7 +139,15 @@ export const useBooksSync = () => {
         if (runNativePull) {
           const library = useLibraryStore.getState().library;
           const since = (libraryLoaded && library.length === 0) || fullRefresh ? 0 : undefined;
-          nativeSynced = (await syncBooks([], 'pull', since)) ?? 0;
+          // The shelf shows nothing (deleted books stay in the library as tombstones). Not
+          // isSyncing: books arriving while it is set wait 10 s to be added.
+          const emptyShelf = libraryLoaded && library.every((book) => book.deletedAt);
+          if (emptyShelf) setIsPullingLibrary(true);
+          try {
+            nativeSynced = (await syncBooks([], 'pull', since)) ?? 0;
+          } finally {
+            if (emptyShelf) setIsPullingLibrary(false);
+          }
         }
 
         if (verbose) {
@@ -148,7 +167,7 @@ export const useBooksSync = () => {
         releaseSyncLock();
       }
     },
-    [_, user, libraryLoaded, syncBooks, envConfig, releaseSyncLock],
+    [_, user, libraryLoaded, syncBooks, envConfig, releaseSyncLock, setIsPullingLibrary],
   );
 
   // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -251,10 +270,14 @@ export const useBooksSync = () => {
         if (coverRefreshHashes.has(oldBook.hash)) {
           oldBook.coverImageUrl = await appService?.generateCoverImageUrl(oldBook);
         }
+        // A newer local copy holds a change the cloud row lacks (an upload
+        // that finished while this row's push was in flight): leave it
+        // unsynced so the next push carries it. The pull cursor is server
+        // time and may already be past the change's local stamp.
         const mergedBook =
           matchingBook.updatedAt >= oldBook.updatedAt
             ? { ...oldBook, ...matchingBook, syncedAt: Date.now() }
-            : { ...matchingBook, ...oldBook, syncedAt: Date.now() };
+            : { ...matchingBook, ...oldBook, syncedAt: null };
         // Status is resolved by its own timestamp, independent of the row's
         // updatedAt (which page-turn progress dominates) — see #4634.
         const status = pickFresherReadingStatus(oldBook, matchingBook);

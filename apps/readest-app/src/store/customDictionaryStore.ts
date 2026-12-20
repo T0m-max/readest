@@ -40,6 +40,7 @@ const DEFAULT_DICTIONARY_SETTINGS: DictionarySettings = {
     BUILTIN_PROVIDER_IDS.wiktionary,
     BUILTIN_PROVIDER_IDS.wikipedia,
     BUILTIN_PROVIDER_IDS.context,
+    BUILTIN_PROVIDER_IDS.xray,
     ...BUILTIN_WEB_ORDER,
   ],
   providerEnabled: {
@@ -52,6 +53,7 @@ const DEFAULT_DICTIONARY_SETTINGS: DictionarySettings = {
     // Opt-in: it needs an OpenAI-compatible custom translator and spends
     // the user's own API tokens on every lookup.
     [BUILTIN_PROVIDER_IDS.context]: false,
+    [BUILTIN_PROVIDER_IDS.xray]: false,
     [BUILTIN_WEB_SEARCH_IDS.google]: false,
     [BUILTIN_WEB_SEARCH_IDS.urban]: false,
     [BUILTIN_WEB_SEARCH_IDS.merriamWebster]: false,
@@ -134,7 +136,12 @@ interface DictionaryStoreState {
   setContextOptions(
     options: Pick<
       DictionarySettings,
-      'contextPromptId' | 'contextSystemPrompt' | 'contextMaxOutputTokens'
+      | 'contextPromptId'
+      | 'contextSystemPrompt'
+      | 'contextMaxOutputTokens'
+      | 'xrayAutoUpdate'
+      | 'xrayMaxOutputTokens'
+      | 'xrayInline'
     >,
   ): void;
 
@@ -566,8 +573,8 @@ export const useCustomDictionaryStore = create<DictionaryStoreState>((set, get) 
 
   loadCustomDictionaries: async (envConfig) => {
     try {
-      const { settings } = useSettingsStore.getState();
-      const persisted = settings?.customDictionaries ?? [];
+      const saved = useSettingsStore.getState().settings?.customDictionaries;
+      const persisted = saved ?? [];
       const appService = await envConfig.getAppService();
       const pluginDictionaries = persisted.filter(
         (dict) => !dict.deletedAt && dict.kind === 'plugin',
@@ -610,6 +617,14 @@ export const useCustomDictionaryStore = create<DictionaryStoreState>((set, get) 
           }
         }),
       );
+
+      // An import adds to the store and the saved list while the file checks
+      // run: check the list it saved instead of putting back the old one. A
+      // preference save rewrites the list with the same entries; that's no change.
+      const latest = useSettingsStore.getState().settings?.customDictionaries;
+      if (latest !== saved && JSON.stringify(latest) !== JSON.stringify(saved)) {
+        return await get().loadCustomDictionaries(envConfig);
+      }
 
       // Self-healing reconciliation: drop providerOrder / providerEnabled
       // entries whose customDictionaries row is tombstoned. Without this,
@@ -692,6 +707,9 @@ export const useCustomDictionaryStore = create<DictionaryStoreState>((set, get) 
         contextPromptId: persistedSettings.contextPromptId,
         contextSystemPrompt: persistedSettings.contextSystemPrompt,
         contextMaxOutputTokens: persistedSettings.contextMaxOutputTokens,
+        xrayAutoUpdate: persistedSettings.xrayAutoUpdate,
+        xrayMaxOutputTokens: persistedSettings.xrayMaxOutputTokens,
+        xrayInline: persistedSettings.xrayInline,
       };
       set({ dictionaries, settings: settingsMerged });
       return true;

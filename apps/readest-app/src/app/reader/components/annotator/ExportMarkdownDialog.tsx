@@ -1,5 +1,5 @@
 import clsx from 'clsx';
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useId } from 'react';
 import { marked } from 'marked';
 import { useEnv } from '@/context/EnvContext';
 import { useTranslation } from '@/hooks/useTranslation';
@@ -144,6 +144,7 @@ const ExportMarkdownDialog: React.FC<ExportMarkdownDialogProps> = ({
 
   const [showSource, setShowSource] = useState(false);
   const [showAdvanced, setShowAdvanced] = useState(false);
+  const templateId = useId();
 
   // Resolving a cover URL may publish the local cover to public storage, so it
   // runs only when the export actually references one: the checkbox in simple
@@ -772,7 +773,9 @@ const ExportMarkdownDialog: React.FC<ExportMarkdownDialogProps> = ({
                   <>
                     <div className='space-y-2'>
                       <div className='flex items-center justify-between'>
-                        <label className='text-sm font-medium'>{_('Export Template')}</label>
+                        <label htmlFor={templateId} className='text-sm font-medium'>
+                          {_('Export Template')}
+                        </label>
                         <button
                           onClick={() =>
                             setExportConfig({ ...exportConfig, customTemplate: defaultTemplate })
@@ -783,6 +786,7 @@ const ExportMarkdownDialog: React.FC<ExportMarkdownDialogProps> = ({
                         </button>
                       </div>
                       <textarea
+                        id={templateId}
                         value={exportConfig.customTemplate}
                         onChange={(e) =>
                           setExportConfig({ ...exportConfig, customTemplate: e.target.value })
@@ -850,53 +854,53 @@ const ExportMarkdownDialog: React.FC<ExportMarkdownDialogProps> = ({
                             <code className='bg-base-300 rounded-sm px-1'>chapters</code> -{' '}
                             {_('Array of chapters')}
                           </li>
-                          <li className='ml-4'>
+                          <li className='ms-4'>
                             <code className='bg-base-300 rounded-sm px-1'>chapter.title</code> -{' '}
                             {_('Chapter title')}
                           </li>
-                          <li className='ml-4'>
+                          <li className='ms-4'>
                             <code className='bg-base-300 rounded-sm px-1'>chapter.annotations</code>{' '}
                             - {_('Array of annotations')}
                           </li>
-                          <li className='ml-8'>
+                          <li className='ms-8'>
                             <code className='bg-base-300 rounded-sm px-1'>annotation.text</code> -{' '}
                             {_('Highlighted text')}
                           </li>
-                          <li className='ml-8'>
+                          <li className='ms-8'>
                             <code className='bg-base-300 rounded-sm px-1'>annotation.context</code>{' '}
                             - {_('Sentence around the highlight')}
                           </li>
-                          <li className='ml-8'>
+                          <li className='ms-8'>
                             <code className='bg-base-300 rounded-sm px-1'>annotation.note</code> -{' '}
                             {_('Annotation note')}
                           </li>
-                          <li className='ml-8'>
+                          <li className='ms-8'>
                             <code className='bg-base-300 rounded-sm px-1'>annotation.style</code> -{' '}
                             {_('Annotation style')}: underline | highlight | squiggly
                           </li>
-                          <li className='ml-8'>
+                          <li className='ms-8'>
                             <code className='bg-base-300 rounded-sm px-1'>annotation.color</code> -{' '}
                             {_('Annotation color')}: yellow | red | green | blue | violet
                           </li>
-                          <li className='ml-8'>
+                          <li className='ms-8'>
                             <code className='bg-base-300 rounded-sm px-1'>annotation.page</code> -{' '}
                             {_('Annotation page number')}
                           </li>
-                          <li className='ml-8'>
+                          <li className='ms-8'>
                             <code className='bg-base-300 rounded-sm px-1'>
                               annotation.timestamp
                             </code>{' '}
                             - {_('Annotation time')}
                           </li>
-                          <li className='ml-8'>
+                          <li className='ms-8'>
                             <code className='bg-base-300 rounded-sm px-1'>annotation.link</code> -{' '}
                             {_('Annotation link (follows the selected Link Type)')}
                           </li>
-                          <li className='ml-8'>
+                          <li className='ms-8'>
                             <code className='bg-base-300 rounded-sm px-1'>annotation.appLink</code>{' '}
                             - {_('App deeplink (readest://)')}
                           </li>
-                          <li className='ml-8'>
+                          <li className='ms-8'>
                             <code className='bg-base-300 rounded-sm px-1'>annotation.webLink</code>{' '}
                             - {_('Universal web link (https://)')}
                           </li>

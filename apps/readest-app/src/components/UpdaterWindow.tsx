@@ -80,6 +80,11 @@ const TAURI_UPDATER_KEYS = new Set([
   'windows-aarch64',
 ]);
 
+// An e-ink panel shows only a couple of frames a second, so on e-ink the
+// download readout moves at most this often, in one jump shared by the bar and
+// the byte count.
+const EINK_PROGRESS_INTERVAL_MS = 500;
+
 export const UpdaterContent = ({
   latestVersion,
   lastVersion,
@@ -482,6 +487,9 @@ export const UpdaterContent = ({
     let downloaded = 0;
     let contentLength = 0;
     let lastLogged = 0;
+    let lastShownAt = 0;
+    // The attribute the e-ink styles key on, so the two cannot disagree.
+    const isEink = document.documentElement.dataset['eink'] === 'true';
     setProgress(0);
     setDownloadError(null);
     setIsDownloading(true);
@@ -494,11 +502,15 @@ export const UpdaterContent = ({
             break;
           case 'Progress':
             downloaded += event.data.chunkLength;
-            setDownloaded(downloaded);
             // Guard against a 0 total (server omitted Content-Length): keep the
             // bar at an indeterminate 0% instead of NaN/Infinity.
             const percent = contentLength > 0 ? Math.floor((downloaded / contentLength) * 100) : 0;
-            setProgress(percent);
+            const now = Date.now();
+            if (!isEink || now - lastShownAt >= EINK_PROGRESS_INTERVAL_MS) {
+              lastShownAt = now;
+              setDownloaded(downloaded);
+              setProgress(percent);
+            }
             if (downloaded - lastLogged >= 1 * 1024 * 1024) {
               console.log(`downloaded ${downloaded} bytes from ${contentLength}`);
               lastLogged = downloaded;
@@ -590,8 +602,10 @@ export const UpdaterContent = ({
                 <div className={clsx('card-actions', isDownloading && 'hidden sm:flex')}>
                   <button
                     className={clsx(
-                      'btn btn-warning text-base-100 px-6 font-bold',
-                      (!update || isDownloading) && 'btn-disabled',
+                      'btn btn-warning px-6 font-bold',
+                      // The dialog's one action: solid ink on e-ink while it
+                      // can be pressed, like the delete confirmation.
+                      !update || isDownloading ? 'btn-disabled' : 'eink-contrast',
                     )}
                     onClick={handleDownloadInstall}
                   >

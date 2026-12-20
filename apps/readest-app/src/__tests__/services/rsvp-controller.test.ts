@@ -510,6 +510,98 @@ describe('RSVPController', () => {
       controller.setExternallyDriven(true);
       expect(controller.currentCountdown).toBeNull();
     });
+
+    // A PDF page is a section: reading on to the next one is a page turn.
+    const readOnToNextSection = (layout?: string) => {
+      const view = createMockView(0, [makeDoc('one two'), makeDoc('three four')]);
+      if (layout) Object.assign(view.book, { rendition: { layout } });
+      const controller = new RSVPController(view, 'test-book-abc123');
+      controller.setStartDelay(3);
+      controller.start();
+      vi.advanceTimersByTime(3000);
+      view.renderer.primaryIndex = 1;
+      controller.loadNextPageContent();
+      return controller;
+    };
+
+    test('reads on to the next PDF page without counting down again (#8182)', () => {
+      const controller = readOnToNextSection('pre-paginated');
+
+      expect(controller.currentCountdown).toBeNull();
+      expect(controller.currentWord?.text).toBe('three');
+      vi.advanceTimersByTime(1000);
+      expect(controller.currentWord?.text).toBe('four');
+    });
+
+    test('counts down again at the start of a new chapter', () => {
+      const controller = readOnToNextSection();
+
+      expect(controller.currentCountdown).toBe(3);
+    });
+  });
+
+  describe('resume delay (#8709)', () => {
+    const START_DELAY_KEY = 'readest_rsvp_start_delay';
+    const RESUME_DELAY_KEY = 'readest_rsvp_resume_delay';
+
+    beforeEach(() => {
+      localStorage.removeItem(START_DELAY_KEY);
+      localStorage.removeItem(RESUME_DELAY_KEY);
+    });
+
+    const playThenPause = (controller: RSVPController) => {
+      controller.start();
+      vi.advanceTimersByTime(3000);
+      controller.pause();
+    };
+
+    test('unpausing counts down with Resume Delay, not Start Delay', () => {
+      const view = createMockView(0, [makeDoc('one two three four five')]);
+      const controller = new RSVPController(view, 'test-book-abc123');
+      controller.setStartDelay(3);
+      controller.setResumeDelay(0);
+      playThenPause(controller);
+
+      controller.resume();
+      expect(controller.currentCountdown).toBeNull();
+      expect(controller.currentState.playing).toBe(true);
+    });
+
+    test('a longer Resume Delay counts down on unpause, while starting keeps Start Delay', () => {
+      const view = createMockView(0, [makeDoc('one two three four five')]);
+      const controller = new RSVPController(view, 'test-book-abc123');
+      controller.setStartDelay(1);
+      controller.setResumeDelay(2);
+
+      controller.start();
+      expect(controller.currentCountdown).toBe(1);
+      vi.advanceTimersByTime(1000);
+      controller.pause();
+
+      controller.resume();
+      expect(controller.currentCountdown).toBe(2);
+    });
+
+    test('follows Start Delay until a Resume Delay is chosen', () => {
+      const view = createMockView(0, [makeDoc('one two three four five')]);
+      const controller = new RSVPController(view, 'test-book-abc123');
+      controller.setStartDelay(2);
+      expect(controller.currentState.resumeDelaySeconds).toBeUndefined();
+      playThenPause(controller);
+
+      controller.resume();
+      expect(controller.currentCountdown).toBe(2);
+    });
+
+    test('setResumeDelay persists and is restored on construction', () => {
+      const view = createMockView(0, [makeDoc('one two')]);
+      const first = new RSVPController(view, 'test-book-abc123');
+      first.setResumeDelay(0);
+      expect(first.currentState.resumeDelaySeconds).toBe(0);
+
+      const second = new RSVPController(view, 'test-book-abc123');
+      expect(second.currentState.resumeDelaySeconds).toBe(0);
+    });
   });
 
   describe('nextWord / prevWord (#4476)', () => {

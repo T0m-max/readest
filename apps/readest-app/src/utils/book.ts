@@ -15,16 +15,35 @@ import { getDirFromLanguage } from './rtl';
 import { code6392to6391, isValidLang, normalizedLangCode } from './lang';
 import { md5 } from './md5';
 
+// foliate's SectionProgress location: 1500 bytes of linear section text a page.
+const LOCATION_SIZE = 1500;
+
+const getLinearSize = (bookDoc: BookDoc) =>
+  (bookDoc.sections ?? []).reduce(
+    (sum, s) => sum + (s.linear !== 'no' && s.size > 0 ? s.size : 0),
+    0,
+  );
+
 // Mirrors the totals the reader stores in book.progress[1]: one page per
-// section for fixed layout, otherwise foliate's SectionProgress location count
-// (1500 bytes of linear section text a page).
+// section for fixed layout, otherwise foliate's SectionProgress location count.
 export const getBookDocPageCount = (bookDoc: BookDoc, format: BookFormat): number | undefined => {
   const sections = bookDoc.sections ?? [];
   if (bookDoc.rendition?.layout === 'pre-paginated' || FIXED_LAYOUT_FORMATS.has(format)) {
     return sections.length || undefined;
   }
-  const size = sections.reduce((sum, s) => sum + (s.linear !== 'no' && s.size > 0 ? s.size : 0), 0);
-  return Math.ceil(size / 1500) || undefined;
+  return Math.ceil(getLinearSize(bookDoc) / LOCATION_SIZE) || undefined;
+};
+
+/**
+ * The book fraction at the middle of location `index` (0-based) of a
+ * reflowable book. The last location can be short: its middle stays inside it,
+ * where 1 would be the last spine item, linear or not.
+ */
+export const getLocationMiddleFraction = (bookDoc: BookDoc, index: number): number | undefined => {
+  const size = getLinearSize(bookDoc);
+  if (size <= 0) return undefined;
+  const start = index * LOCATION_SIZE;
+  return (start + Math.min(start + LOCATION_SIZE, size)) / 2 / size;
 };
 
 export { getBookPageCount } from '@/services/bookshelves/fields';
@@ -61,7 +80,7 @@ export const getRemoteBookFilename = (book: Book) => {
 export const getLocalBookFilename = (book: Book) => {
   return `${book.hash}/${makeSafeFilename(book.sourceTitle || book.title)}.${EXTS[book.format]}`;
 };
-export const getCoverFilename = (book: Book) => {
+export const getCoverFilename = (book: Pick<Book, 'hash'>) => {
   return `${book.hash}/cover.png`;
 };
 export const getConfigFilename = (book: Book) => {
@@ -150,10 +169,45 @@ export const getContributorNames = (
 // biome-ignore format: keep the language codes compact on a single line
 const LASTNAME_AUTHOR_SORT_LANGS = [ 'ar', 'bo', 'de', 'en', 'es', 'fr', 'hi', 'it', 'nl', 'pl', 'pt', 'ru', 'th', 'tr', 'uk' ];
 
-const formatAuthorName = (name: string, lastNameFirst: boolean) => {
+const isInitial = (word: string) => /^(\p{L}\.)+$/u.test(word);
+
+/**
+ * Whether a name is one person written last name first, the way many stores
+ * and calibre fill dc:creator: "Hale, Tessa", "Le Guin, Ursula K." (#7863).
+ * It has one comma, up to three words a side, and a one-word side or given
+ * names that end in an initial; "John Smith, Jane Doe" is two people.
+ *
+ * Only in a book whose language sorts authors by last name. Some languages
+ * join two authors with a bare comma (Malayalam "A, B"), and these never do;
+ * their three-author join with one comma carries the language's conjunction
+ * ("A, B und C"). CJK names never take this form, even with no language set.
+ *
+ * A caller that knows the name is one person, not a join (`onePerson`, #8237),
+ * needs only the form: "Le Guin, Ursula Kroeber", "Lindgren, Astrid" in Swedish.
+ */
+export const isLastNameFirst = (name: string, bookLang?: string | string[], onePerson = false) => {
+  const langCode = getBookLangCode(bookLang) || 'en';
+  if (!onePerson && !LASTNAME_AUTHOR_SORT_LANGS.includes(langCode)) return false;
+  if (/[\p{sc=Han}\p{sc=Hiragana}\p{sc=Katakana}\p{sc=Hangul}]|&/u.test(name)) return false;
+  const parts = name.split(',').map((part) => part.trim().split(/\s+/).filter(Boolean));
+  if (parts.length !== 2 || parts.some((words) => !words.length || words.length > 3)) {
+    return false;
+  }
+  if (onePerson) return true;
+  // The conjunction can depend on the next word: Spanish "y" is "e" before "Isabel".
+  const list = listFormater(false, langCode);
+  const words = parts.flat();
+  const isConjunction = (word: string, next?: string) =>
+    !!next && list.format(['', next]).trim() === `${word} ${next}`;
+  if (words.some((word, i) => isConjunction(word, words[i + 1]))) return false;
+  const [last, given] = parts as [string[], string[]];
+  return last.length === 1 || given.length === 1 || isInitial(given[given.length - 1]!);
+};
+
+const formatAuthorName = (name: string, lastNameFirst: boolean, langCode: string) => {
   if (!name) return '';
   const parts = name.split(' ');
-  if (lastNameFirst && parts.length > 1) {
+  if (lastNameFirst && parts.length > 1 && !isLastNameFirst(name, langCode)) {
     return `${parts[parts.length - 1]}, ${parts.slice(0, -1).join(' ')}`;
   }
   return name;
@@ -170,13 +224,13 @@ export const formatAuthors = (
     ? listFormater(langCode === 'zh', langCode).format(
         contributors.map((contributor) =>
           typeof contributor === 'string'
-            ? formatAuthorName(contributor, lastNameFirst)
-            : formatAuthorName(formatLanguageMap(contributor?.name), lastNameFirst),
+            ? formatAuthorName(contributor, lastNameFirst, langCode)
+            : formatAuthorName(formatLanguageMap(contributor?.name), lastNameFirst, langCode),
         ),
       )
     : typeof contributors === 'string'
-      ? formatAuthorName(contributors, lastNameFirst)
-      : formatAuthorName(formatLanguageMap(contributors?.name), lastNameFirst);
+      ? formatAuthorName(contributors, lastNameFirst, langCode)
+      : formatAuthorName(formatLanguageMap(contributors?.name), lastNameFirst, langCode);
 };
 
 export const formatTitle = (title: string | LanguageMap) => {
@@ -261,6 +315,18 @@ export const getPrimaryLanguage = (lang: string | string[] | undefined) => {
   return 'en';
 };
 
+/** The languages a book declares, when it declares more than one. */
+export const getBookLanguages = (book?: Book | null): string[] => {
+  const languages = book?.metadata?.language;
+  if (!Array.isArray(languages)) return [];
+  const codes = [
+    ...new Set(
+      languages.filter(isValidLang).map((lang) => getBookLangCode(getPrimaryLanguage(lang))),
+    ),
+  ];
+  return codes.length > 1 ? codes : [];
+};
+
 /** The group-membership fields resolved together by {@link pickFresherGroup}. */
 export interface BookGroupFields {
   groupId?: string;
@@ -338,7 +404,7 @@ export const setBookGroup = (
 
 /**
  * Stamp a delete so every device hides the book, erasing its reading progress
- * when the caller asks for a purge.
+ * and status when the caller asks for a purge.
  *
  * `updatedAt` is bumped on purpose here, unlike the group/metadata/cover clocks
  * (#6414): the cloud merge is whole-row last-write-wins, and a delete used to
@@ -361,7 +427,13 @@ export const markBookDeleted = (book: Book, deletedAt: number, purge: boolean) =
   // lowering it would hand the merge back to the cloud row (ties go to it).
   book.updatedAt = Math.max(deletedAt, (book.updatedAt ?? 0) + 1);
   // null (not undefined, which JSON drops) clears it in the cloud too (#6532).
-  if (purge) book.progress = null;
+  if (purge) {
+    book.progress = null;
+    // The status merges on its own clock (#4634): without a newer stamp, a peer
+    // or the cloud row hands it back.
+    book.readingStatus = undefined;
+    book.readingStatusUpdatedAt = Math.max(deletedAt, (book.readingStatusUpdatedAt ?? 0) + 1);
+  }
 };
 
 /**
@@ -466,7 +538,9 @@ export const formatBytes = (bytes?: number | null, locale = 'en-US') => {
     unitDisplay: 'short',
     maximumFractionDigits: 2,
   });
-  return formatter.format(value);
+  // A left-to-right isolate (LRI ... PDI): in RTL text the bidi algorithm
+  // otherwise draws "520.41 kB" as "kB 520.41".
+  return `\u2066${formatter.format(value)}\u2069`;
 };
 
 export const getCurrentPage = (book: Book, progress: BookProgress) => {

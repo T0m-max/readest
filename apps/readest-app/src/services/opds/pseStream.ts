@@ -8,7 +8,7 @@ import {
   probeAuth,
   withOriginSuppressed,
 } from '@/app/opds/utils/opdsReq';
-import { normalizeCustomHeaders } from '@/utils/customHeaders';
+import { getOPDSCatalogAuth } from '@/app/opds/utils/opdsAuth';
 import { allowsSelfSignedCertAt, tlsFetch } from '@/utils/tls';
 import { trackWidePages, type WidePagesOptions } from '@/utils/spread';
 import type { BookFormat } from '@/types/book';
@@ -39,9 +39,8 @@ const DEFAULT_MAX_WIDTH = '2000';
 export const createPseStreamPageLoader = (data: PseStreamData) => {
   const settings = useSettingsStore.getState().settings;
   const catalog = settings.opdsCatalogs?.find((c) => c.id === data.catalogId);
-  const username = catalog?.username || '';
-  const password = catalog?.password || '';
-  const customHeaders = normalizeCustomHeaders(catalog?.customHeaders);
+  // Every page comes from the template's origin.
+  const { username, password, customHeaders } = getOPDSCatalogAuth(catalog, data.url);
   let authHeaderPromise: Promise<string | null> | null = null;
 
   return async (pageIndex: number): Promise<Blob> => {
@@ -65,7 +64,14 @@ export const createPseStreamPageLoader = (data: PseStreamData) => {
       ...(authHeader ? { Authorization: authHeader } : {}),
     });
     const fetch = isTauriAppPlatform() ? tauriFetch : window.fetch;
-    const res = await tlsFetch(fetch, fetchURL, { headers }, allowSelfSignedCert);
+    // Not stored, like the proxy's streamed pages: fetched directly from a
+    // same-origin catalog, every page would land in the service worker cache.
+    const res = await tlsFetch(
+      fetch,
+      fetchURL,
+      { headers, cache: 'no-store' },
+      allowSelfSignedCert,
+    );
     if (!res.ok) {
       throw new Error(`Failed to fetch page ${pageIndex}: ${res.statusText}`);
     }

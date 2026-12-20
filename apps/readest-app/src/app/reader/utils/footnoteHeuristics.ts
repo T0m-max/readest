@@ -8,7 +8,7 @@ import type { FoliateView } from '@/types/view';
 const FOOTNOTE_MARKER_RE =
   /^[（(［\[【〔〈〖]?\s*(?:[＊*※†‡]\s*[0-9０-９]*|(?:[a-zA-Z]{1,2}|(?:訳|原|編)?[注註](?:釈)?|Notes?)\s*[0-9０-９]+(?:[〜～~-][0-9０-９]+)?|[①-⑳㉑-㊿]|[0-9０-９]+(?:[〜～~-][0-9０-９]+)?)\s*[）)］\]】〕〉〗]?$/i;
 
-const isFootnoteMarkerText = (text: string | null | undefined) =>
+export const isFootnoteMarkerText = (text: string | null | undefined) =>
   text != null && FOOTNOTE_MARKER_RE.test(text.trim());
 
 const isNumericMarkerText = isFootnoteMarkerText;
@@ -44,6 +44,23 @@ export const shouldCheckAsFootnote = (anchor: HTMLAnchorElement): boolean => {
     container = container.parentElement;
   }
   return true;
+};
+
+// A note marker the book declares. An XHTML section keeps `epub:type`
+// namespaced, an HTML one as a plain attribute.
+const DECLARED_NOTE_REF =
+  'a[href][*|type~="noteref"], a[href][epub\\:type~="noteref"], a[href][role~="doc-noteref"]';
+
+// A cross-reference in the text (`〔原注47参照〕`) is a plain link to a note
+// whose own marker sits elsewhere in the chapter. Report whether a declared
+// marker points where the link does, so the link opens that note as the
+// marker does (#7982).
+export const linksToDeclaredNote = (anchor: HTMLAnchorElement): boolean => {
+  const href = anchor.getAttribute('href');
+  if (!href?.includes('#')) return false;
+  return Array.from(anchor.ownerDocument.querySelectorAll(DECLARED_NOTE_REF)).some(
+    (marker) => marker.getAttribute('href') === href,
+  );
 };
 
 // The reader hides inline footnote bodies in `getLayoutStyles`

@@ -17,6 +17,8 @@ import type { AnkiProfileSettings } from '@/services/vocabulary/types';
 
 export type ThemeType = 'light' | 'dark' | 'auto';
 export type LibraryViewModeType = 'grid' | 'list';
+/** Masonry lays grid tiles out at each cover's own height (#8264). */
+export type LibraryLayoutType = LibraryViewModeType | 'masonry';
 export const LibrarySortByType = {
   Custom: 'custom',
   Title: 'title',
@@ -65,7 +67,12 @@ export const LibraryGroupByType = {
   Status: 'status',
 } as const;
 
-export type LibraryGroupByType = (typeof LibraryGroupByType)[keyof typeof LibraryGroupByType];
+/** Groups by a Calibre custom column, named by its lookup name without the `#` (#8706). */
+export type CalibreGroupByType = `calibre:${string}`;
+
+export type LibraryGroupByType =
+  | (typeof LibraryGroupByType)[keyof typeof LibraryGroupByType]
+  | CalibreGroupByType;
 
 export type KOSyncChecksumMethod = 'binary' | 'filename';
 export type KOSyncFilenameFormat = 'original' | 'author-title' | 'title-author';
@@ -156,6 +163,9 @@ export interface BookOrbitSettings {
   syncNotes: boolean;
   syncStats: boolean;
   syncBookStates: boolean;
+  syncLibrary?: boolean;
+  libraryIds?: number[];
+  lastLibrarySyncAt?: number;
   customHeaders?: Record<string, string>;
   /**
    * Manual-sync opt-out (#6029). BookOrbit records a reading log entry per
@@ -234,6 +244,19 @@ export interface PageboundSettings {
   autoSync?: boolean;
 }
 
+export interface NeoDBSettings {
+  enabled: boolean;
+  /** Origin of the NeoDB server, e.g. https://neodb.social. */
+  server: string;
+  accessToken: string;
+  /** Display only: the account the token belongs to. */
+  username: string;
+  /** The app this device registered on `server` to sign in; absent for a pasted token. */
+  client?: { clientId: string; clientSecret: string };
+  lastSyncedAt: number;
+  autoSync?: boolean;
+}
+
 export interface NotionSettings {
   enabled: boolean;
   /** Notion integration token (`secret_...`). */
@@ -290,6 +313,7 @@ export interface WebDAVSettings {
   syncProgress?: boolean;
   syncNotes?: boolean;
   syncBooks?: boolean;
+  syncFonts?: boolean;
   // When true, "Sync now" re-checks every book instead of only those whose
   // local copy differs from the shared library.json index (the default
   // incremental walk). An escape hatch for drift or a first full sync.
@@ -324,6 +348,7 @@ export interface GoogleDriveSettings {
   syncProgress?: boolean;
   syncNotes?: boolean;
   syncBooks?: boolean;
+  syncFonts?: boolean;
   fullSync?: boolean;
   strategy?: KOSyncStrategy;
   deviceId?: string;
@@ -352,6 +377,7 @@ export interface S3Settings {
   syncProgress?: boolean;
   syncNotes?: boolean;
   syncBooks?: boolean;
+  syncFonts?: boolean;
   fullSync?: boolean;
   strategy?: KOSyncStrategy;
   deviceId?: string;
@@ -374,6 +400,29 @@ export interface OneDriveSettings {
   syncProgress?: boolean;
   syncNotes?: boolean;
   syncBooks?: boolean;
+  syncFonts?: boolean;
+  fullSync?: boolean;
+  strategy?: KOSyncStrategy;
+  deviceId?: string;
+  lastSyncedAt?: number;
+  /** See {@link WebDAVSettings.providerSelectedAt}. */
+  providerSelectedAt?: number;
+}
+
+/**
+ * Dropbox file-sync settings: an OAuth backend like {@link OneDriveSettings},
+ * storing data in the app's App Folder. The token lives in the OS keychain
+ * (native) or sessionStorage (web), never here.
+ * `deviceId`/`lastSyncedAt`/`providerSelectedAt` are device-local.
+ */
+export interface DropboxSettings {
+  enabled: boolean;
+  /** Connected account's email, shown in the settings UI. */
+  accountLabel?: string;
+  syncProgress?: boolean;
+  syncNotes?: boolean;
+  syncBooks?: boolean;
+  syncFonts?: boolean;
   fullSync?: boolean;
   strategy?: KOSyncStrategy;
   deviceId?: string;
@@ -393,6 +442,7 @@ export interface ICloudSettings {
   syncProgress?: boolean;
   syncNotes?: boolean;
   syncBooks?: boolean;
+  syncFonts?: boolean;
   fullSync?: boolean;
   strategy?: KOSyncStrategy;
   deviceId?: string;
@@ -473,9 +523,12 @@ export const SYNC_CATEGORIES: readonly SyncCategory[] = [
 ] as const;
 
 export interface KeyBinding {
-  /** `native` = media keys forwarded by the OS bridge; `dom` = keyboard/D-pad keys. */
-  source: 'native' | 'dom';
-  /** Native key name (e.g. `MediaNext`) or DOM `event.code` (e.g. `ArrowLeft`). */
+  /**
+   * `native` = media keys forwarded by the OS bridge; `dom` = keyboard/D-pad keys;
+   * `gamepad` = a Web Gamepad API button or stick direction.
+   */
+  source: 'native' | 'dom' | 'gamepad';
+  /** Native key name (e.g. `MediaNext`), DOM `event.code` (e.g. `ArrowLeft`) or gamepad input (`Button12`, `Axis1-`). */
   id: string;
   /** Human-readable label shown in settings. */
   label: string;
@@ -535,10 +588,20 @@ export interface SystemSettings {
    * {@link autoImportFolders}.
    */
   autoImportFlattenFolders?: string[];
+  /**
+   * The file formats (lower-case extensions) ticked when each of
+   * {@link autoImportFolders} was imported, keyed by the folder's path as
+   * stored there. Auto-import picks up only these formats; a folder watched
+   * before this map existed has no entry and picks up every supported book
+   * format. Device-local, and excluded from cloud settings backups alongside
+   * {@link autoImportFolders}.
+   */
+  autoImportFolderFormats?: Record<string, string[]>;
 
   keepLogin: boolean;
   alwaysOnTop: boolean;
   openBookInNewWindow: boolean;
+  ttsNarrationSkipSeconds?: number;
   autoCheckUpdates: boolean;
   updateChannel: 'stable' | 'nightly';
   screenWakeLock: boolean;
@@ -567,7 +630,7 @@ export interface SystemSettings {
   telemetryEnabled: boolean;
   discordRichPresenceEnabled: boolean;
   bookshelves?: BookshelfState;
-  libraryViewMode: LibraryViewModeType;
+  libraryViewMode: LibraryLayoutType;
   librarySortBy: LibrarySortByType;
   /**
    * Custom order picked in the View menu. Kept out of `librarySortBy`, which
@@ -590,6 +653,9 @@ export interface SystemSettings {
   /** Ordered list of unique metadata sort criteria (highest priority first) with per-criterion direction. */
   librarySortOrder?: LibrarySortCriterion[];
   libraryGroupBy: LibraryGroupByType;
+  /** Whether the View menu's Group by... and Sort by... sections open expanded (#7893). */
+  libraryGroupByExpanded: boolean;
+  librarySortByExpanded: boolean;
   libraryCoverFit: LibraryCoverFitType;
   libraryAutoColumns: boolean;
   libraryColumns: number;
@@ -602,6 +668,13 @@ export interface SystemSettings {
   libraryHideCovers: boolean;
   /** Show the recently-read carousel at the top of the library (issue #3797). */
   libraryRecentShelfEnabled: boolean;
+  /**
+   * Book Details sits pinned beside the library shelf: a tap shows a book
+   * there and a double tap opens it (#7908). Ignored on a window under 840px.
+   */
+  libraryBookDetailsPinned: boolean;
+  /** Width of the pinned Book Details beside the shelf, in px. */
+  libraryBookDetailsWidth: number;
   /**
    * Library page background texture, configured independently from the reader
    * background (issue #4743). When any of these is undefined the library
@@ -621,6 +694,8 @@ export interface SystemSettings {
   /** The card profiles Sync with Anki uses (#7849); Readest's own cards without one. */
   ankiProfiles?: AnkiProfileSettings;
   opdsCatalogs: OPDSCatalog[];
+  /** How OPDS feeds lay out their entries: covers, or rows with whole titles (#8127). */
+  opdsViewMode: LibraryViewModeType;
   absServers: ABSServer[];
   /** User-configured translation backends; synced as `custom_translator`. */
   customTranslators?: CustomTranslator[];
@@ -665,6 +740,7 @@ export interface SystemSettings {
   readwise: ReadwiseSettings;
   hardcover: HardcoverSettings;
   pagebound: PageboundSettings;
+  neodb: NeoDBSettings;
   notion: NotionSettings;
   obsidian: ObsidianSettings;
   /** Optional by design — see {@link ReadestCloudSettings}. Never defaulted. */
@@ -674,6 +750,7 @@ export interface SystemSettings {
   s3: S3Settings;
   onedrive: OneDriveSettings;
   icloud: ICloudSettings;
+  dropbox: DropboxSettings;
 
   aiSettings: AISettings;
   /**

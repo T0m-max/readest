@@ -9,6 +9,7 @@ import {
   MdVolumeUp,
 } from 'react-icons/md';
 import clsx from 'clsx';
+import dynamic from 'next/dynamic';
 import { openUrl } from '@tauri-apps/plugin-opener';
 
 import { useTranslation } from '@/hooks/useTranslation';
@@ -23,10 +24,13 @@ import {
   contextProvider,
   getContextTranslator,
 } from '@/services/dictionaries/providers/contextProvider';
+import { xrayProvider } from '@/services/dictionaries/providers/xrayProvider';
+import { useXRayStore } from '@/services/xray/xrayService';
 import { getLLMTranslators } from '@/store/customTranslatorStore';
 import Select from '@/components/Select';
 import { buildLookupCandidates } from '@/services/dictionaries/lookupCandidates';
 import { isTauriAppPlatform } from '@/services/environment';
+import { getDirFromUILanguage } from '@/utils/rtl';
 import { cancelWordPronounce, pronounceWord, warmWordAudio } from '@/services/tts/wordPronouncer';
 import {
   getBuiltinWebSearch,
@@ -43,6 +47,8 @@ import type { Insets } from '@/types/misc';
 import type { VocabularyOccurrence, VocabularyState } from '@/services/vocabulary/types';
 import { entryId, normalizeWordKey } from '@/services/vocabulary/entry';
 import { useVocabularyStore } from '@/store/vocabularyStore';
+
+const XRayStatus = dynamic(() => import('./XRayStatus'), { ssr: false });
 
 const isTauri = isTauriAppPlatform();
 const ZERO_INSETS: Insets = { top: 0, right: 0, bottom: 0, left: 0 };
@@ -72,6 +78,8 @@ interface CardState {
    * their auto-expand state.
    */
   refreshing?: boolean;
+  /** Asked and not answered yet, though a streamed answer may already show. */
+  pending?: boolean;
 }
 
 export interface UseDictionaryResultsArgs {
@@ -83,18 +91,20 @@ export interface UseDictionaryResultsArgs {
   capture?: VocabularyCapture;
   /** Ask the AI context dictionary alone, on or off in the list (#7497). */
   contextOnly?: boolean;
+  /** Ask the X-Ray alone, on or off in the list. */
+  xrayOnly?: boolean;
 }
 
 // The lookup Pin to Notebook hands over. A word reached through a link wasn't
 // selected in the passage or sentence, so it goes without them, as the popup
 // itself asks and saves it.
 export const lookupToPin = (
-  { word, lang, selection, capture, contextOnly }: UseDictionaryResultsArgs,
+  { word, lang, selection, capture, contextOnly, xrayOnly }: UseDictionaryResultsArgs,
   { canGoBack, currentWord }: Pick<DictionaryResultsState, 'canGoBack' | 'currentWord'>,
 ): UseDictionaryResultsArgs =>
   canGoBack
-    ? { word: currentWord, lang, capture: capture && { lang: capture.lang }, contextOnly }
-    : { word, lang, selection, capture, contextOnly };
+    ? { word: currentWord, lang, capture: capture && { lang: capture.lang }, contextOnly, xrayOnly }
+    : { word, lang, selection, capture, contextOnly, xrayOnly };
 
 export interface VocabularyCapture {
   /** Vocabulary language of the book (see `vocabularyLang`). */
@@ -118,6 +128,8 @@ export interface DictionaryResultsState {
   resolveWebSearchUrl: (id: string) => string | undefined;
   onWebSearchClickTauri: (e: React.MouseEvent<HTMLAnchorElement>, id: string) => void;
   noProvidersAtAll: boolean;
+  /** The book the X-Ray alone was asked about. */
+  xrayBookKey?: string;
   /** Ask the context dictionary card again with another AI translator (#7669). */
   setContextTranslator: (id: string) => void;
   /** Dictionary popup font-size multiplier (#4443); `1` = default sizes. */
@@ -153,6 +165,7 @@ export function useDictionaryResults({
   selection,
   capture,
   contextOnly,
+  xrayOnly,
 }: UseDictionaryResultsArgs): DictionaryResultsState {
   const { appService, envConfig } = useEnv();
   const { dictionaries, settings, setContextTranslatorId, saveCustomDictionaries } =
@@ -165,11 +178,13 @@ export function useDictionaryResults({
 
   const computedProviders = contextOnly
     ? [contextProvider]
-    : getEnabledProviders({
-        settings,
-        dictionaries,
-        fs: appService ?? undefined,
-      });
+    : xrayOnly
+      ? [xrayProvider]
+      : getEnabledProviders({
+          settings,
+          dictionaries,
+          fs: appService ?? undefined,
+        });
   const providersSignature = computedProviders.map((p) => p.id).join('|');
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const providers = useMemo<DictionaryProvider[]>(() => computedProviders, [providersSignature]);
@@ -205,8 +220,9 @@ export function useDictionaryResults({
   // Automatic capture: the word selected in the book, with its sentence.
   // Words reached through in-entry links have no sentence and aren't saved.
   // With saving off, a word marked Learning or Mastered still keeps the
-  // sentences it is looked up in (#7691).
-  const saveLookups = settings.saveLookupsToVocabulary !== false;
+  // sentences it is looked up in (#7691). A name looked up in the X-Ray is
+  // saved only once marked, as with saving off (#8257).
+  const saveLookups = settings.saveLookupsToVocabulary !== false && !xrayOnly;
   useEffect(() => {
     // No sentence means a re-lookup (from the vocabulary window): chips only.
     if (!capture?.occurrence) return;
@@ -268,7 +284,9 @@ export function useDictionaryResults({
   // Edge fetch and playback so the header button can show one active state.
   const [isSpeaking, setIsSpeaking] = useState(false);
   const langCode = typeof lang === 'string' ? lang : Array.isArray(lang) ? lang[0] : undefined;
-  const loadKey = `${currentWord}::${langCode || ''}`;
+  // The X-Ray alone looks again when the book's X-Ray grows.
+  const xrayRevision = useXRayStore((s) => (xrayOnly ? s.revision : 0));
+  const loadKey = `${currentWord}::${langCode || ''}::${xrayRevision}`;
   const speakWord = useCallback(() => {
     // Warm the audio context synchronously inside the click gesture; the
     // synth/play happens after a network await, outside the gesture window.
@@ -451,7 +469,10 @@ export function useDictionaryResults({
         setCards((prev) => {
           const old = prev[provider.id];
           if (!old || old.loadKey !== loadKey) return prev;
-          return { ...prev, [provider.id]: { ...old, state, outcome, refreshing: false } };
+          return {
+            ...prev,
+            [provider.id]: { ...old, state, outcome, refreshing: false, pending: false },
+          };
         });
       };
       void run();
@@ -483,6 +504,7 @@ export function useDictionaryResults({
           loadKey,
           outcome: undefined,
           expanded: false,
+          pending: true,
         };
       }
       return next;
@@ -503,7 +525,7 @@ export function useDictionaryResults({
       setCards((prev) => {
         const old = prev[provider.id];
         if (!old) return prev;
-        return { ...prev, [provider.id]: { ...old, refreshing: true } };
+        return { ...prev, [provider.id]: { ...old, refreshing: true, pending: true } };
       });
       lookupProvider(provider);
     },
@@ -564,6 +586,7 @@ export function useDictionaryResults({
     resolveWebSearchUrl,
     onWebSearchClickTauri,
     noProvidersAtAll,
+    xrayBookKey: xrayOnly ? selection?.bookKey : undefined,
     setContextTranslator,
     fontScale: settings.fontScale ?? 1,
     zoomedImageSrc,
@@ -593,6 +616,8 @@ interface DictionaryResultsHeaderProps {
   manualVocabularyOccurrence?: VocabularyOccurrence;
   /** Pointer handlers that make the title row a handle for moving the popup (#7713). */
   dragHandleProps?: React.HTMLAttributes<HTMLDivElement>;
+  /** Direction of where it sits: the Notebook panel's when docked, else the UI's. */
+  dir?: 'ltr' | 'rtl';
 }
 
 export const VocabularyChips: React.FC<{
@@ -708,8 +733,11 @@ export const DictionaryResultsHeader: React.FC<DictionaryResultsHeaderProps> = (
   vocabularyLang,
   manualVocabularyOccurrence,
   dragHandleProps,
+  dir,
 }) => {
   const _ = useTranslation();
+  // `rtl:` would also match under `<html dir=rtl>` or an RTL book's panel.
+  const mirror = (dir ?? getDirFromUILanguage()) === 'rtl';
   const slotClassName = 'flex h-8 w-8 items-center justify-center';
   const iconButtonClassName =
     'btn btn-ghost btn-square btn-xs text-base-content/60 hover:text-base-content not-eink:hover:bg-base-200/60';
@@ -732,7 +760,7 @@ export const DictionaryResultsHeader: React.FC<DictionaryResultsHeaderProps> = (
                 onClick={goBack}
                 className='btn btn-ghost btn-circle h-8 min-h-8 w-8'
               >
-                <MdArrowBack size={20} />
+                <MdArrowBack size={20} className={mirror ? '-scale-x-100' : undefined} />
               </button>
             ) : null}
           </div>
@@ -806,6 +834,8 @@ interface DictionaryResultsBodyProps extends DictionaryResultsState {
   /** In the Notebook a tap only unfolds a card: one that clears a selection
    * must not fold it and lose the place (#7788). */
   keepOpenOnTap?: boolean;
+  /** Direction of where it sits: the Notebook panel's when docked, else the UI's. */
+  dir?: 'ltr' | 'rtl';
 }
 
 export const DictionaryResultsBody: React.FC<DictionaryResultsBodyProps> = ({
@@ -819,13 +849,17 @@ export const DictionaryResultsBody: React.FC<DictionaryResultsBodyProps> = ({
   resolveWebSearchUrl,
   onWebSearchClickTauri,
   noProvidersAtAll,
+  xrayBookKey,
+  currentWord,
   setContextTranslator,
   fontScale,
   zoomedImageSrc,
   closeZoomedImage,
   keepOpenOnTap = false,
+  dir,
 }) => {
   const _ = useTranslation();
+  const mirror = (dir ?? getDirFromUILanguage()) === 'rtl';
   const safeAreaInsets = useThemeStore((s) => s.safeAreaInsets);
   const contextTranslators = getLLMTranslators();
 
@@ -938,10 +972,13 @@ export const DictionaryResultsBody: React.FC<DictionaryResultsBodyProps> = ({
                 target={isTauri ? undefined : '_blank'}
                 rel='noopener noreferrer'
                 onClick={(e) => onWebSearchClickTauri(e, p.id)}
-                className='hover:bg-base-200/40 flex w-full items-center justify-between rounded-md px-2 py-3 text-left text-sm no-underline'
+                className='hover:bg-base-200/40 flex w-full items-center justify-between rounded-md px-2 py-3 text-start text-sm no-underline'
               >
                 <span>{_(p.label)}</span>
-                <MdChevronRight className='not-eink:opacity-60' size={18} />
+                <MdChevronRight
+                  className={clsx('not-eink:opacity-60', mirror && '-scale-x-100')}
+                  size={18}
+                />
               </a>
             </li>
           );
@@ -960,6 +997,8 @@ export const DictionaryResultsBody: React.FC<DictionaryResultsBodyProps> = ({
               {_('Enable a dictionary in Settings → Language → Dictionaries.')}
             </p>
           </div>
+        ) : xrayBookKey && !definitionsSection ? (
+          <XRayStatus bookKey={xrayBookKey} word={currentWord} />
         ) : webSearchFirst ? (
           <>
             {webSearchSection}

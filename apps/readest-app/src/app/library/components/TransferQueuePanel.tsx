@@ -25,6 +25,7 @@ import {
 } from '@/services/sync/cloudSyncProvider';
 import { isSyncCategoryEnabled } from '@/services/sync/syncCategories';
 import { isFeedBook } from '@/services/rss/feedBookUrl';
+import { isBookOrbitSyncedBook } from '@/services/bookorbit/librarySync';
 import {
   TransferItem,
   TransferStatus,
@@ -40,8 +41,10 @@ const formatBytes = (bytes: number): string => {
   return `${parseFloat((bytes / Math.pow(k, i)).toFixed(1))} ${sizes[i]}`;
 };
 
+// A left-to-right isolate (LRI ... PDI), as in utils/book.ts formatBytes: in
+// RTL text the bidi algorithm otherwise draws "1.2 MB/s" as "s/MB 1.2".
 const formatSpeed = (bytesPerSec: number): string => {
-  return `${formatBytes(bytesPerSec)}/s`;
+  return `\u2066${formatBytes(bytesPerSec)}/s\u2069`;
 };
 
 const formatDateTime = (timestamp: number): string => {
@@ -217,7 +220,8 @@ const TransferQueuePanel: React.FC = () => {
   // Feed books are fileless (#5307): sweeping them into "Upload All" only fills
   // the queue with transfers that can never resolve a source.
   const booksToUpload = getVisibleLibrary().filter(
-    (book) => book.downloadedAt && !book.uploadedAt && !isFeedBook(book),
+    (book) =>
+      book.downloadedAt && !book.uploadedAt && !isFeedBook(book) && !isBookOrbitSyncedBook(book),
   );
   const downloadAllowed = readestStorageActive || getActiveFileSyncBackends(settings).length > 0;
   const booksToDownload = downloadAllowed

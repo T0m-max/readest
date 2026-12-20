@@ -3,6 +3,7 @@ import { getAIFetch } from '@/services/ai/utils/httpFetch';
 import { getPromptTemplate } from '@/store/customTranslatorStore';
 import { md5Fingerprint } from '@/utils/md5';
 import type { CustomTranslator } from '@/types/translation';
+import type { OnDeviceLLMFormat } from '@/utils/bridge';
 import { ErrorCodes, TranslationContext, TranslationProvider } from '../types';
 import { renderPrompt } from './prompts';
 import { CUSTOM_TRANSLATOR_PREFIX } from './constants';
@@ -74,7 +75,7 @@ const thinkingOffParams = (baseUrl: string): Record<string, unknown> => {
 
 const createChatModel = async (
   config: CustomTranslator,
-  thinkingOff = false,
+  fields: Record<string, unknown>,
 ): Promise<LanguageModel> => {
   const [, { createOpenAICompatible }] = await loadSDK();
   return createOpenAICompatible({
@@ -82,18 +83,27 @@ const createChatModel = async (
     baseURL: (config.baseUrl ?? '').replace(/\/+$/, ''),
     apiKey: config.apiKey || undefined,
     fetch: getAIFetch(),
-    ...(thinkingOff && {
-      transformRequestBody: (body: Record<string, unknown>) => ({
-        ...body,
-        ...thinkingOffParams(config.baseUrl ?? ''),
-      }),
-    }),
+    transformRequestBody: (body: Record<string, unknown>) => ({ ...body, ...fields }),
   }).chatModel(config.model ?? '');
 };
 
-// Models that answered 400 to the thinking parameter (one that always thinks,
-// or one that has no such switch), by base URL and model.
-const thinkingRejected = new Set<string>();
+// Models that answered 400 to a request field, by field, base URL and model:
+// the thinking switch (a model that always thinks, or one with no such switch)
+// or JSON mode (LM Studio takes only a JSON schema).
+const rejected = new Set<string>();
+
+/** Runs `run` with a field on, then off for good once the model answers 400 to it. */
+const withFallback = async (key: string, run: (on: boolean) => Promise<string>) => {
+  if (rejected.has(key)) return run(false);
+  try {
+    return await run(true);
+  } catch (err) {
+    if ((err as { statusCode?: number }).statusCode !== 400) throw err;
+    const text = await run(false);
+    rejected.add(key);
+    return text;
+  }
+};
 
 /** Runs one chat request, honouring the translator's Thinking setting where the model allows it. */
 export const generateChatText = async (
@@ -104,16 +114,24 @@ export const generateChatText = async (
     maxOutputTokens?: number;
     maxRetries: number;
     abortSignal: AbortSignal;
+    /** Asks for a JSON object (`response_format`) where the server allows it. */
+    json?: boolean;
+    /** The shape Apple Intelligence generates its reply in (guided generation). */
+    format?: OnDeviceLLMFormat;
     /** When provided, request SSE and publish the accumulated answer. */
     onText?: (text: string) => void | Promise<void>;
-    onProgress?: () => void;
+    /** Called with the type of each part streamed back. */
+    onProgress?: (type: string) => void;
   },
 ): Promise<string> => {
   if (config.type === 'apple-intelligence') return generateOnDeviceText(config, options);
   const [{ generateText, streamText }] = await loadSDK();
-  const { onText, onProgress, ...settings } = options;
-  const run = async (thinkingOff: boolean) => {
-    const model = await createChatModel(config, thinkingOff);
+  const { json, format: _format, onText, onProgress, ...settings } = options;
+  const run = async (thinkingOff: boolean, jsonMode: boolean) => {
+    const model = await createChatModel(config, {
+      ...(thinkingOff && thinkingOffParams(config.baseUrl ?? '')),
+      ...(jsonMode && { response_format: { type: 'json_object' } }),
+    });
     const args = { ...settings, model, temperature: config.temperature };
     if (!onText) {
       const { text } = await generateText(args);
@@ -137,7 +155,7 @@ export const generateChatText = async (
       }
       settings.abortSignal.throwIfAborted();
       if (part.type === 'abort') throw new DOMException('Aborted', 'AbortError');
-      onProgress?.();
+      onProgress?.(part.type);
       if (part.type === 'text-delta') {
         text += part.text;
         await onText(text);
@@ -147,15 +165,11 @@ export const generateChatText = async (
     return text;
   };
   const key = `${config.baseUrl}\n${config.model}`;
-  if (config.thinking !== 'off' || thinkingRejected.has(key)) return run(false);
-  try {
-    return await run(true);
-  } catch (err) {
-    if ((err as { statusCode?: number }).statusCode !== 400) throw err;
-    const text = await run(false);
-    thinkingRejected.add(key);
-    return text;
-  }
+  const ask = (jsonMode: boolean) =>
+    config.thinking === 'off'
+      ? withFallback(`thinking\n${key}`, (off) => run(off, jsonMode))
+      : run(false, jsonMode);
+  return json ? withFallback(`json\n${key}`, ask) : ask(false);
 };
 
 /** Splits a `[1]\n…\n\n[2]\n…` reply; returns null unless it holds exactly blocks 1..n. */

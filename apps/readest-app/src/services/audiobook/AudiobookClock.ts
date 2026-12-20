@@ -6,14 +6,24 @@ export interface AudiobookClock {
   currentTime: number; // in-track seconds (get/set where supported; use load+seek otherwise)
   playbackRate: number;
   readonly paused: boolean;
+  /** Plays in the native-tts plugin's playout player rather than the WebView. */
+  readonly nativePlayout?: boolean;
   /** Point the clock at a track URL and position; resolves when seekable. */
   load(url: string, startAt: number): Promise<void>;
+  /**
+   * The tracks after the current one, for the player to play on into without
+   * JS (iOS, #8686): the WebView sleeps under the screen lock while the native
+   * player plays. 'advance' fires as it moves into each one.
+   */
+  setNext?(urls: string[]): Promise<void>;
   play(): Promise<void>;
   pause(): void;
-  addEventListener(type: 'ended' | 'error' | 'timeupdate', fn: () => void): void;
-  removeEventListener(type: 'ended' | 'error' | 'timeupdate', fn: () => void): void;
+  addEventListener(type: AudiobookClockEvent, fn: () => void): void;
+  removeEventListener(type: AudiobookClockEvent, fn: () => void): void;
   destroy(): void;
 }
+
+export type AudiobookClockEvent = 'ended' | 'error' | 'timeupdate' | 'advance';
 
 /**
  * The `crossOrigin` a media element needs to load a URL. The web app is

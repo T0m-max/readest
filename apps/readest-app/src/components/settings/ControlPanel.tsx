@@ -1,4 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { MdOutlineScreenRotation } from 'react-icons/md';
+import { IoPhoneLandscapeOutline, IoPhonePortraitOutline } from 'react-icons/io5';
 import { invoke } from '@tauri-apps/api/core';
 import { useEnv } from '@/context/EnvContext';
 import { useReaderStore } from '@/store/readerStore';
@@ -9,10 +11,11 @@ import { useResetViewSettings } from '@/hooks/useResetSettings';
 import { useEinkMode } from '@/hooks/useEinkMode';
 import { getStyles } from '@/utils/style';
 import { getMaxInlineSize } from '@/utils/config';
+import { lockScreenOrientation } from '@/utils/bridge';
 import { saveSysSettings, saveViewSettings } from '@/helpers/settings';
 import { ImageViewerGesture, PageTurnStyle } from '@/types/book';
 import { SettingsPanelPanelProp } from './SettingsDialog';
-import { annotationToolQuickActions } from '@/app/reader/components/annotator/AnnotationTools';
+import { getOfferedQuickActions } from '@/app/reader/components/annotator/AnnotationTools';
 import { applyPageTurnAttributes } from '@/app/reader/hooks/useCapturedTurn';
 import { resolveImageViewerGesture } from '@/app/reader/utils/iframeEventHandlers';
 import { isTauriAppPlatform } from '@/services/environment';
@@ -32,6 +35,14 @@ import { canShareText } from '@/utils/share';
 import { useEinkRefreshSupported } from '@/hooks/useEinkRefreshSupported';
 import { optInTelemetry, optOutTelemetry } from '@/utils/telemetry';
 import KeyboardShortcutsSettings from './KeyboardShortcutsSettings';
+
+// Mirrors `TraySettings` in src-tauri/src/windows/tray.rs.
+type TraySettings = {
+  trayIcon: boolean;
+  closeToTray: boolean;
+  launchAtSignIn: boolean;
+  startInTray: boolean;
+};
 
 const ControlPanel: React.FC<SettingsPanelPanelProp> = ({ bookKey, onRegisterReset }) => {
   const _ = useTranslation();
@@ -74,6 +85,10 @@ const ControlPanel: React.FC<SettingsPanelPanelProp> = ({ bookKey, onRegisterRes
     viewSettings.keepSelectionAfterLookup,
   );
   const [copyToNotebook, setCopyToNotebook] = useState(viewSettings.copyToNotebook);
+  const [copyWithCitation, setCopyWithCitation] = useState(viewSettings.copyWithCitation);
+  const [showInstantDrawButton, setShowInstantDrawButton] = useState(
+    viewSettings.showInstantDrawButton,
+  );
   const [showToolbarCustomizer, setShowToolbarCustomizer] = useState(false);
   const [showKeyboardShortcuts, setShowKeyboardShortcuts] = useState(false);
   const [animated, setAnimated] = useState(viewSettings.animated);
@@ -92,6 +107,7 @@ const ControlPanel: React.FC<SettingsPanelPanelProp> = ({ bookKey, onRegisterRes
   const [swipeBrightnessGesture, setSwipeBrightnessGesture] = useState(
     settings.swipeBrightnessGesture,
   );
+  const [screenOrientation, setScreenOrientation] = useState(viewSettings.screenOrientation);
   const [screenWakeLock, setScreenWakeLock] = useState(settings.screenWakeLock);
   const [autohideCursor, setAutohideCursor] = useState(settings.autohideCursor);
   const [gamepadEnabled, setGamepadEnabled] = useState(settings.gamepadEnabled);
@@ -119,6 +135,49 @@ const ControlPanel: React.FC<SettingsPanelPanelProp> = ({ bookKey, onRegisterRes
       cancelled = true;
     };
   }, [appService?.isWindowsApp]);
+
+  // Kept in the registry, not settings.json: the shell reads them at launch,
+  // before any page loads (#8727).
+  const [tray, setTray] = useState<TraySettings>({
+    trayIcon: false,
+    closeToTray: false,
+    launchAtSignIn: false,
+    startInTray: false,
+  });
+  // Disabled until the saved values are read: a write sends all four.
+  const [trayBusy, setTrayBusy] = useState(true);
+  const [trayError, setTrayError] = useState<'load' | 'save' | null>(null);
+
+  useEffect(() => {
+    if (!appService?.isWindowsApp) return;
+    let cancelled = false;
+    invoke<TraySettings>('get_tray_settings')
+      .then((settings) => {
+        if (cancelled) return;
+        setTray(settings);
+        setTrayBusy(false);
+      })
+      .catch(() => {
+        if (!cancelled) setTrayError('load');
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [appService?.isWindowsApp]);
+
+  const updateTray = async (changes: Partial<TraySettings>) => {
+    const settings = { ...tray, ...changes };
+    setTrayBusy(true);
+    setTrayError(null);
+    try {
+      await invoke('set_tray_settings', { settings });
+      setTray(settings);
+    } catch {
+      setTrayError('save');
+    } finally {
+      setTrayBusy(false);
+    }
+  };
 
   const toggleExplorerThumbnails = async () => {
     setExplorerThumbnailsBusy(true);
@@ -202,6 +261,8 @@ const ControlPanel: React.FC<SettingsPanelPanelProp> = ({ bookKey, onRegisterRes
       enableAnnotationQuickActions: setEnableAnnotationQuickActions,
       keepSelectionAfterLookup: setKeepSelectionAfterLookup,
       copyToNotebook: setCopyToNotebook,
+      copyWithCitation: setCopyWithCitation,
+      showInstantDrawButton: setShowInstantDrawButton,
     });
     saveViewSettings(
       envConfig,
@@ -411,6 +472,14 @@ const ControlPanel: React.FC<SettingsPanelPanelProp> = ({ bookKey, onRegisterRes
   }, [swipeBrightnessGesture]);
 
   useEffect(() => {
+    saveViewSettings(envConfig, bookKey, 'screenOrientation', screenOrientation, false, false);
+    if (appService?.isMobileApp) {
+      lockScreenOrientation({ orientation: screenOrientation });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [screenOrientation]);
+
+  useEffect(() => {
     if (screenWakeLock === settings.screenWakeLock) return;
     saveSysSettings(envConfig, 'screenWakeLock', screenWakeLock);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -478,6 +547,24 @@ const ControlPanel: React.FC<SettingsPanelPanelProp> = ({ bookKey, onRegisterRes
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [copyToNotebook]);
 
+  useEffect(() => {
+    saveViewSettings(envConfig, bookKey, 'copyWithCitation', copyWithCitation, false, false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [copyWithCitation]);
+
+  useEffect(() => {
+    if (showInstantDrawButton === viewSettings.showInstantDrawButton) return;
+    saveViewSettings(
+      envConfig,
+      bookKey,
+      'showInstantDrawButton',
+      showInstantDrawButton,
+      false,
+      false,
+    );
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [showInstantDrawButton]);
+
   const toggleAutoCheckUpdates = () => {
     const newValue = !isAutoCheckUpdates;
     saveSysSettings(envConfig, 'autoCheckUpdates', newValue);
@@ -507,7 +594,7 @@ const ControlPanel: React.FC<SettingsPanelPanelProp> = ({ bookKey, onRegisterRes
         value: '',
         label: _('None'),
       },
-      ...annotationToolQuickActions
+      ...getOfferedQuickActions()
         .filter((button) => button.type !== 'share' || canShare)
         .map((button) => ({
           value: button.type,
@@ -690,10 +777,22 @@ const ControlPanel: React.FC<SettingsPanelPanelProp> = ({ bookKey, onRegisterRes
           />
         )}
         <SettingsSwitchRow
+          label={_('Show Instant Draw Button')}
+          checked={showInstantDrawButton}
+          onChange={() => setShowInstantDrawButton(!showInstantDrawButton)}
+          data-setting-id='settings.control.showInstantDrawButton'
+        />
+        <SettingsSwitchRow
           label={_('Copy to Notebook')}
           checked={copyToNotebook}
           onChange={() => setCopyToNotebook(!copyToNotebook)}
           data-setting-id='settings.control.copyToNotebook'
+        />
+        <SettingsSwitchRow
+          label={_('Copy with Citation')}
+          checked={copyWithCitation}
+          onChange={() => setCopyWithCitation(!copyWithCitation)}
+          data-setting-id='settings.control.copyWithCitation'
         />
         <NavigationRow
           title={_('Customize Toolbar')}
@@ -762,6 +861,36 @@ const ControlPanel: React.FC<SettingsPanelPanelProp> = ({ bookKey, onRegisterRes
           onChange={() => setHideBookshelfPageButtons(!hideBookshelfPageButtons)}
           data-setting-id='settings.control.hideBookshelfPageButtons'
         />
+        {appService?.hasOrientationLock && (
+          <SettingsRow label={_('Orientation')}>
+            <div className='flex gap-4'>
+              <div className='lg:tooltip lg:tooltip-bottom' data-tip={_('Auto')}>
+                <button
+                  className={`btn btn-ghost btn-circle btn-sm ${screenOrientation === 'auto' ? 'btn-active bg-base-300 eink-bordered' : ''}`}
+                  onClick={() => setScreenOrientation('auto')}
+                >
+                  <MdOutlineScreenRotation />
+                </button>
+              </div>
+              <div className='lg:tooltip lg:tooltip-bottom' data-tip={_('Portrait')}>
+                <button
+                  className={`btn btn-ghost btn-circle btn-sm ${screenOrientation === 'portrait' ? 'btn-active bg-base-300 eink-bordered' : ''}`}
+                  onClick={() => setScreenOrientation('portrait')}
+                >
+                  <IoPhonePortraitOutline />
+                </button>
+              </div>
+              <div className='lg:tooltip lg:tooltip-bottom' data-tip={_('Landscape')}>
+                <button
+                  className={`btn btn-ghost btn-circle btn-sm ${screenOrientation === 'landscape' ? 'btn-active bg-base-300 eink-bordered' : ''}`}
+                  onClick={() => setScreenOrientation('landscape')}
+                >
+                  <IoPhoneLandscapeOutline />
+                </button>
+              </div>
+            </div>
+          </SettingsRow>
+        )}
         {appService?.isMobileApp && (
           <SettingsSwitchRow
             label={_('Always Show Status Bar')}
@@ -788,7 +917,6 @@ const ControlPanel: React.FC<SettingsPanelPanelProp> = ({ bookKey, onRegisterRes
         )}
         <SettingsSwitchRow
           label={_('Keep Screen Awake')}
-          description={_('Only while reading')}
           checked={screenWakeLock}
           onChange={() => setScreenWakeLock(!screenWakeLock)}
           data-setting-id='settings.control.screenWakeLock'
@@ -796,7 +924,6 @@ const ControlPanel: React.FC<SettingsPanelPanelProp> = ({ bookKey, onRegisterRes
         {!appService?.isMobile && (
           <SettingsSwitchRow
             label={_('Auto-hide Cursor')}
-            description={_('After a moment of inactivity')}
             checked={autohideCursor}
             onChange={() => setAutohideCursor(!autohideCursor)}
             data-setting-id='settings.control.autohideCursor'
@@ -804,14 +931,12 @@ const ControlPanel: React.FC<SettingsPanelPanelProp> = ({ bookKey, onRegisterRes
         )}
         <SettingsSwitchRow
           label={_('Reverse Mouse Wheel')}
-          description={_('Scroll up for the next page')}
           checked={reverseWheelPaging}
           onChange={() => setReverseWheelPaging(!reverseWheelPaging)}
           data-setting-id='settings.control.reverseWheelPaging'
         />
         <SettingsSwitchRow
           label={_('Gamepad Support')}
-          description={_('Navigate with a connected controller')}
           checked={gamepadEnabled}
           onChange={() => setGamepadEnabled(!gamepadEnabled)}
           data-setting-id='settings.control.gamepadEnabled'
@@ -833,6 +958,55 @@ const ControlPanel: React.FC<SettingsPanelPanelProp> = ({ bookKey, onRegisterRes
           {explorerThumbnailsError && (
             <p role='alert' className='text-error mt-2 ps-4 text-sm'>
               {_('Could not update File Explorer thumbnails')}
+            </p>
+          )}
+        </div>
+      )}
+
+      {appService?.isWindowsApp && (
+        <BoxedList title={_('System Tray')}>
+          <SettingsSwitchRow
+            label={_('Show Tray Icon')}
+            checked={tray.trayIcon}
+            disabled={trayBusy}
+            onChange={() => updateTray({ trayIcon: !tray.trayIcon })}
+            data-setting-id='settings.control.trayIcon'
+          />
+          <SettingsSwitchRow
+            label={_('Close to Tray')}
+            description={_('Keep running when the main window is closed')}
+            checked={tray.closeToTray}
+            disabled={trayBusy || !tray.trayIcon}
+            onChange={() => updateTray({ closeToTray: !tray.closeToTray })}
+            data-setting-id='settings.control.closeToTray'
+          />
+        </BoxedList>
+      )}
+
+      {appService?.isWindowsApp && (
+        <div>
+          <BoxedList title={_('Startup')}>
+            <SettingsSwitchRow
+              label={_('Launch at Sign-In')}
+              checked={tray.launchAtSignIn}
+              disabled={trayBusy}
+              onChange={() => updateTray({ launchAtSignIn: !tray.launchAtSignIn })}
+              data-setting-id='settings.control.launchAtSignIn'
+            />
+            <SettingsSwitchRow
+              label={_('Start in Tray')}
+              description={_('Only when launched at sign-in')}
+              checked={tray.startInTray}
+              disabled={trayBusy || !tray.trayIcon || !tray.launchAtSignIn}
+              onChange={() => updateTray({ startInTray: !tray.startInTray })}
+              data-setting-id='settings.control.startInTray'
+            />
+          </BoxedList>
+          {trayError && (
+            <p role='alert' className='text-error mt-2 ps-4 text-sm'>
+              {trayError === 'load'
+                ? _('Could not load the system tray settings')
+                : _('Could not update the system tray settings')}
             </p>
           )}
         </div>

@@ -9,13 +9,16 @@ import { tauriHandleClose, tauriHandleToggleFullScreen, tauriQuitApp } from '@/u
 import { eventDispatcher } from '@/utils/event';
 import { useEnv } from '@/context/EnvContext';
 import { saveViewSettings } from '@/helpers/settings';
+import { ViewSettings } from '@/types/book';
 import {
   DEFAULT_BOOK_FONT,
   FONT_SIZE_STEP,
   MAX_FONT_SIZE,
   MAX_ZOOM_LEVEL,
   MIN_FONT_SIZE,
+  MIN_TRANSLATION_OPACITY,
   MIN_ZOOM_LEVEL,
+  TRANSLATION_OPACITY_STEP,
   ZOOM_STEP,
 } from '@/services/constants';
 import { getParagraphActionForKey } from '@/utils/paragraphPresentation';
@@ -25,10 +28,12 @@ import { getLiveVimFind, useVimFindStore } from '@/store/vimFindStore';
 import { getReadingAreaRect, keyboardTurnDirection } from './useAutoPageTurn';
 import { viewPagination } from './usePagination';
 import { applyPageTurnAttributes } from './useCapturedTurn';
+import { GAMEPAD_INPUT_EVENT } from '@/hooks/useGamepad';
 import useShortcuts from '@/hooks/useShortcuts';
 import { loadShortcuts } from '@/helpers/shortcuts';
 import { matchesShortcut } from '@/utils/shortcutKeys';
 import useBooksManager from './useBooksManager';
+import { hasReaderControlsOverlay } from '../utils/readerOverlay';
 import { getReadingRulerMoveDirection, isReadingRulerMoveKey } from '../utils/readingRuler';
 
 interface UseBookShortcutsProps {
@@ -349,50 +354,52 @@ const useBookShortcuts = ({ sideBarBookKey, bookKeys }: UseBookShortcutsProps) =
     }, 100);
   };
 
-  const applyZoomLevel = (zoomLevel: number) => {
-    if (!sideBarBookKey) return;
-    const view = getView(sideBarBookKey);
-    const bookData = getBookData(sideBarBookKey);
-    const viewSettings = getViewSettings(sideBarBookKey)!;
+  const applyZoomLevel = (zoomLevel: number, bookKey = sideBarBookKey) => {
+    if (!bookKey) return;
+    const view = getView(bookKey);
+    const bookData = getBookData(bookKey);
+    const viewSettings = getViewSettings(bookKey)!;
     if (bookData?.isFixedLayout) {
       view?.renderer.setAttribute('scale-factor', zoomLevel);
       viewSettings!.zoomLevel = zoomLevel;
-      setViewSettings(sideBarBookKey, viewSettings!);
+      setViewSettings(bookKey, viewSettings!);
     }
   };
 
   // Reflowable books scale by text, not by page (issue #5694). The new size is
   // saved with skipGlobal so zooming one book never resizes the whole library.
-  const applyFontSize = (fontSize: number) => {
-    const viewSettings = sideBarBookKey ? getViewSettings(sideBarBookKey) : null;
-    if (!sideBarBookKey || !viewSettings) return;
+  const applyFontSize = (fontSize: number, bookKey = sideBarBookKey) => {
+    const viewSettings = bookKey ? getViewSettings(bookKey) : null;
+    if (!bookKey || !viewSettings) return;
     const clamped = Math.max(MIN_FONT_SIZE, Math.min(MAX_FONT_SIZE, Math.round(fontSize)));
     if (clamped === viewSettings.defaultFontSize) return;
-    saveViewSettings(envConfig, sideBarBookKey, 'defaultFontSize', clamped, true);
+    saveViewSettings(envConfig, bookKey, 'defaultFontSize', clamped, true);
   };
 
-  const isFixedLayout = () => !!getBookData(sideBarBookKey ?? '')?.isFixedLayout;
+  const isFixedLayout = (bookKey: string) => !!getBookData(bookKey)?.isFixedLayout;
 
-  const zoomInFactor = (factor = 1.0) => {
-    if (!sideBarBookKey) return;
-    const viewSettings = getViewSettings(sideBarBookKey)!;
-    if (!isFixedLayout()) {
-      applyFontSize(viewSettings.defaultFontSize + FONT_SIZE_STEP * factor);
+  // A Ctrl+wheel gesture names the book it was made on; a keyboard shortcut
+  // zooms the sidebar's book (#8213).
+  const zoomInFactor = (factor = 1.0, bookKey = sideBarBookKey) => {
+    if (!bookKey) return;
+    const viewSettings = getViewSettings(bookKey)!;
+    if (!isFixedLayout(bookKey)) {
+      applyFontSize(viewSettings.defaultFontSize + FONT_SIZE_STEP * factor, bookKey);
       return;
     }
     const zoomLevel = viewSettings!.zoomLevel + ZOOM_STEP * factor;
-    applyZoomLevel(Math.min(zoomLevel, MAX_ZOOM_LEVEL));
+    applyZoomLevel(Math.min(zoomLevel, MAX_ZOOM_LEVEL), bookKey);
   };
 
-  const zoomOutFactor = (factor = 1.0) => {
-    if (!sideBarBookKey) return;
-    const viewSettings = getViewSettings(sideBarBookKey)!;
-    if (!isFixedLayout()) {
-      applyFontSize(viewSettings.defaultFontSize - FONT_SIZE_STEP * factor);
+  const zoomOutFactor = (factor = 1.0, bookKey = sideBarBookKey) => {
+    if (!bookKey) return;
+    const viewSettings = getViewSettings(bookKey)!;
+    if (!isFixedLayout(bookKey)) {
+      applyFontSize(viewSettings.defaultFontSize - FONT_SIZE_STEP * factor, bookKey);
       return;
     }
     const zoomLevel = viewSettings!.zoomLevel - ZOOM_STEP * factor;
-    applyZoomLevel(Math.max(zoomLevel, MIN_ZOOM_LEVEL));
+    applyZoomLevel(Math.max(zoomLevel, MIN_ZOOM_LEVEL), bookKey);
   };
 
   const zoomIn = () => {
@@ -405,17 +412,17 @@ const useBookShortcuts = ({ sideBarBookKey, bookKeys }: UseBookShortcutsProps) =
 
   const handleZoomIn = (event: CustomEvent) => {
     const factor = event.detail?.factor || 1.0;
-    zoomInFactor(factor);
+    zoomInFactor(factor, event.detail?.bookKey);
   };
 
   const handleZoomOut = (event: CustomEvent) => {
     const factor = event.detail?.factor || 1.0;
-    zoomOutFactor(factor);
+    zoomOutFactor(factor, event.detail?.bookKey);
   };
 
   const resetZoom = () => {
     if (!sideBarBookKey) return;
-    if (!isFixedLayout()) {
+    if (!isFixedLayout(sideBarBookKey)) {
       applyFontSize(
         settings.globalViewSettings?.defaultFontSize ?? DEFAULT_BOOK_FONT.defaultFontSize,
       );
@@ -425,10 +432,14 @@ const useBookShortcuts = ({ sideBarBookKey, bookKeys }: UseBookShortcutsProps) =
   };
 
   const toggleToolbar = () => {
-    if (!sideBarBookKey) return false;
     // Don't intercept Enter when a button is focused (let native click fire)
     const active = document.activeElement;
     if (active && active.tagName === 'BUTTON') return false;
+    return flipToolbar();
+  };
+
+  const flipToolbar = () => {
+    if (!sideBarBookKey) return false;
     const { hoveredBookKey, setHoveredBookKey } = useReaderStore.getState();
     setHoveredBookKey(hoveredBookKey === sideBarBookKey ? '' : sideBarBookKey);
     return true;
@@ -469,10 +480,17 @@ const useBookShortcuts = ({ sideBarBookKey, bookKeys }: UseBookShortcutsProps) =
     eventDispatcher.dispatch('tts-backward', { bookKey: sideBarBookKey, byMark: false });
   };
 
-  const ttsHighlightSentence = () => {
-    if (!sideBarBookKey) return;
-    eventDispatcher.dispatch('tts-highlight-sentence', { bookKey: sideBarBookKey });
-  };
+  // The media highlight button names the book Read Aloud plays.
+  const ttsHighlight =
+    (unit: 'sentence' | 'paragraph') => (event?: KeyboardEvent | MessageEvent) => {
+      const eventBookKey =
+        event instanceof MessageEvent && typeof event.data?.bookKey === 'string'
+          ? event.data.bookKey
+          : null;
+      const bookKey = eventBookKey || sideBarBookKey;
+      if (!bookKey) return;
+      eventDispatcher.dispatch('tts-highlight', { bookKey, unit });
+    };
 
   const toggleBookmark = () => {
     if (!sideBarBookKey) return;
@@ -503,10 +521,45 @@ const useBookShortcuts = ({ sideBarBookKey, bookKeys }: UseBookShortcutsProps) =
     eventDispatcher.dispatch('autoscroll-toggle', { bookKey: sideBarBookKey });
   };
 
+  // Saved like Settings > Language > Translated Text, which shows the same values,
+  // one save at a time: in parallel read a global save updates this book only
+  // after writing the other book's settings, and a held key presses again meanwhile.
+  const translationSaveRef = useRef<Promise<unknown>>(Promise.resolve());
+  const queueTranslationSave = (save: (bookKey: string, viewSettings: ViewSettings) => unknown) => {
+    const bookKey = sideBarBookKey;
+    if (!bookKey || !getViewSettings(bookKey)) return false;
+    translationSaveRef.current = translationSaveRef.current
+      .then(() => {
+        const viewSettings = getViewSettings(bookKey);
+        return viewSettings && save(bookKey, viewSettings);
+      })
+      .catch(console.error);
+    return true;
+  };
+
+  const toggleEmbeddedTranslation = () =>
+    queueTranslationSave((bookKey, viewSettings) =>
+      saveViewSettings(
+        envConfig,
+        bookKey,
+        'hideEmbeddedTranslation',
+        !viewSettings.hideEmbeddedTranslation,
+      ),
+    );
+
+  const stepTranslationOpacity = (direction: 1 | -1) =>
+    queueTranslationSave((bookKey, viewSettings) => {
+      const current = viewSettings.translationOpacity ?? 1;
+      const next = current + direction * TRANSLATION_OPACITY_STEP;
+      const opacity = Math.round(Math.max(MIN_TRANSLATION_OPACITY, Math.min(1, next)) * 100) / 100;
+      if (opacity === current) return;
+      return saveViewSettings(envConfig, bookKey, 'translationOpacity', opacity);
+    });
+
   const handlePinchZoom = (event: CustomEvent) => {
     const zoomLevel = event.detail?.zoomLevel;
     if (zoomLevel != null) {
-      applyZoomLevel(zoomLevel);
+      applyZoomLevel(zoomLevel, event.detail?.bookKey);
     }
   };
 
@@ -523,6 +576,24 @@ const useBookShortcuts = ({ sideBarBookKey, bookKeys }: UseBookShortcutsProps) =
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sideBarBookKey]);
+
+  // A controller's Select toggles the toolbar wherever focus is, but not under
+  // a dialog or an open menu.
+  useEffect(() => {
+    const handleToggleToolbar = () => !hasReaderControlsOverlay() && flipToolbar();
+    eventDispatcher.onSync('toggle-toolbar', handleToggleToolbar);
+    return () => eventDispatcher.offSync('toggle-toolbar', handleToggleToolbar);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sideBarBookKey]);
+
+  // X, Y and Start open the reader's panels and Settings, so under a dialog or
+  // an open menu they do nothing: claim the press and no key is sent.
+  useEffect(() => {
+    const handleGamepadInput = (event: CustomEvent) =>
+      ['Button2', 'Button3', 'Button9'].includes(event.detail?.id) && hasReaderControlsOverlay();
+    eventDispatcher.onSync(GAMEPAD_INPUT_EVENT, handleGamepadInput);
+    return () => eventDispatcher.offSync(GAMEPAD_INPUT_EVENT, handleGamepadInput);
+  }, []);
 
   // A mouse Back/Forward release on the page is handled in the iframe
   // (handleMouseup in iframeEventHandlers). One outside it, on a bar, a
@@ -582,7 +653,8 @@ const useBookShortcuts = ({ sideBarBookKey, bookKeys }: UseBookShortcutsProps) =
       onTTSGoPreviousSentence: ttsGoPreviousSentence,
       onTTSGoNextParagraph: ttsGoNextParagraph,
       onTTSGoPreviousParagraph: ttsGoPreviousParagraph,
-      onTTSHighlightSentence: ttsHighlightSentence,
+      onTTSHighlightSentence: ttsHighlight('sentence'),
+      onTTSHighlightParagraph: ttsHighlight('paragraph'),
       onReloadPage: reloadPage,
       onCloseWindow: closeWindow,
       onQuitApp: quitApp,
@@ -605,6 +677,9 @@ const useBookShortcuts = ({ sideBarBookKey, bookKeys }: UseBookShortcutsProps) =
       onZoomIn: zoomIn,
       onZoomOut: zoomOut,
       onResetZoom: resetZoom,
+      onToggleEmbeddedTranslation: toggleEmbeddedTranslation,
+      onIncreaseTranslationOpacity: () => stepTranslationOpacity(1),
+      onDecreaseTranslationOpacity: () => stepTranslationOpacity(-1),
     },
     [sideBarBookKey, bookKeys],
   );

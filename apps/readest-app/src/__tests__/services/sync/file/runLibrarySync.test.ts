@@ -57,6 +57,14 @@ vi.mock('@/services/sync/providers/gdrive/auth/webTokenStore', async (importOrig
   ...(await importOriginal<typeof import('@/services/sync/providers/gdrive/auth/webTokenStore')>()),
   hasValidWebDriveToken: vi.fn(() => false),
 }));
+vi.mock('@/services/sync/providers/dropbox/webAuthCodeFlow', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/services/sync/providers/dropbox/webAuthCodeFlow')>()),
+  hasValidWebDropboxToken: vi.fn(() => false),
+}));
+vi.mock('@/services/sync/providers/onedrive/webAuthCodeFlow', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/services/sync/providers/onedrive/webAuthCodeFlow')>()),
+  hasValidWebOneDriveToken: vi.fn(() => false),
+}));
 // jsdom is neither an iOS nor a macOS Tauri app, so the real gate would say
 // false anyway; the mock makes the platform dependency explicit and togglable.
 vi.mock('@/services/sync/providers/icloud/buildICloudProvider', () => ({
@@ -67,6 +75,8 @@ vi.mock('@/services/sync/providers/icloud/buildICloudProvider', () => ({
 import { readFlowState } from '@/services/sync/dataFlow/log';
 import { isWebAppPlatform } from '@/services/environment';
 import { hasValidWebDriveToken } from '@/services/sync/providers/gdrive/auth/webTokenStore';
+import { hasValidWebDropboxToken } from '@/services/sync/providers/dropbox/webAuthCodeFlow';
+import { hasValidWebOneDriveToken } from '@/services/sync/providers/onedrive/webAuthCodeFlow';
 import {
   canBackendRun,
   getReadyFileSyncBackends,
@@ -76,6 +86,7 @@ import {
   runFileLibrarySyncPass,
 } from '@/services/sync/file/runLibrarySync';
 import { useCustomFontStore } from '@/store/customFontStore';
+import { createFileSyncProvider } from '@/services/sync/file/providerRegistry';
 import type { Book } from '@/types/book';
 import type { CustomFont } from '@/styles/fonts';
 
@@ -226,6 +237,15 @@ describe('runFileLibrarySyncPass', () => {
     expect(useFileSyncStore.getState().lastErrorByKind.webdav).toBeNull();
   });
 
+  test('skips custom font sync on a backend whose syncFonts is false', async () => {
+    useSettingsStore.getState().setSettings({
+      ...multiProviderSettings,
+      webdav: { ...multiProviderSettings.webdav, syncFonts: false },
+    } as SystemSettings);
+    await runFileLibrarySyncPass(envConfig, translationFn);
+    expect(syncFonts).toHaveBeenCalledTimes(1);
+  });
+
   test('returns null when every backend fails', async () => {
     syncLibrary.mockRejectedValue(new Error('offline'));
     expect(await runFileLibrarySyncPass(envConfig, translationFn)).toBeNull();
@@ -343,6 +363,40 @@ describe('runFileFontDownload', () => {
     expect(await runFileFontDownload(envConfig, font)).toBe(false);
     expect(activateFontByContentId).not.toHaveBeenCalled();
   });
+
+  test('skips backends whose syncFonts is false', async () => {
+    useSettingsStore.getState().setSettings({
+      ...multiProviderSettings,
+      webdav: { ...multiProviderSettings.webdav, syncFonts: false },
+    } as SystemSettings);
+    downloadFont.mockResolvedValueOnce(true);
+    expect(await runFileFontDownload(envConfig, font)).toBe(true);
+    expect(downloadFont).toHaveBeenCalledTimes(1);
+    expect(activateFontByContentId).toHaveBeenCalledWith(envConfig, 'c1');
+  });
+
+  test('returns false when every enabled backend has syncFonts set to false', async () => {
+    useSettingsStore.getState().setSettings({
+      ...multiProviderSettings,
+      webdav: { ...multiProviderSettings.webdav, syncFonts: false },
+      googleDrive: { ...multiProviderSettings.googleDrive, syncFonts: false },
+    } as SystemSettings);
+    expect(await runFileFontDownload(envConfig, font)).toBe(false);
+    expect(downloadFont).not.toHaveBeenCalled();
+    expect(activateFontByContentId).not.toHaveBeenCalled();
+  });
+
+  test('with syncFontsOff, tries only the backends whose syncFonts is false (#7965)', async () => {
+    useSettingsStore.getState().setSettings({
+      ...multiProviderSettings,
+      webdav: { ...multiProviderSettings.webdav, syncFonts: false },
+    } as SystemSettings);
+    vi.mocked(createFileSyncProvider).mockClear();
+    downloadFont.mockResolvedValue(true);
+    expect(await runFileFontDownload(envConfig, font, true)).toBe(true);
+    expect(vi.mocked(createFileSyncProvider).mock.calls.map(([kind]) => kind)).toEqual(['webdav']);
+    expect(activateFontByContentId).toHaveBeenCalledWith(envConfig, 'c1');
+  });
 });
 
 describe('getReadyFileSyncBackends', () => {
@@ -373,6 +427,24 @@ describe('getReadyFileSyncBackends', () => {
     expect(canBackendRun('gdrive')).toBe(false);
     expect(canBackendRun('webdav')).toBe(true);
     expect(getReadyFileSyncBackends(settings)).toEqual(['webdav']);
+  });
+
+  test('drops web Dropbox while its sessionStorage token is gone, like Drive', () => {
+    const withDropbox = { ...settings, dropbox: { enabled: true } } as SystemSettings;
+    vi.mocked(hasValidWebDropboxToken).mockReturnValue(false);
+    expect(canBackendRun('dropbox')).toBe(false);
+    expect(getReadyFileSyncBackends(withDropbox)).toEqual(['webdav', 'gdrive']);
+    vi.mocked(hasValidWebDropboxToken).mockReturnValue(true);
+    expect(getReadyFileSyncBackends(withDropbox)).toEqual(['webdav', 'gdrive', 'dropbox']);
+  });
+
+  test('drops web OneDrive while its sessionStorage token is gone, like Drive', () => {
+    const withOneDrive = { ...settings, onedrive: { enabled: true } } as SystemSettings;
+    vi.mocked(hasValidWebOneDriveToken).mockReturnValue(false);
+    expect(canBackendRun('onedrive')).toBe(false);
+    expect(getReadyFileSyncBackends(withOneDrive)).toEqual(['webdav', 'gdrive']);
+    vi.mocked(hasValidWebOneDriveToken).mockReturnValue(true);
+    expect(getReadyFileSyncBackends(withOneDrive)).toEqual(['webdav', 'gdrive', 'onedrive']);
   });
 
   test('native (non-web) keeps gdrive regardless of the web token', () => {

@@ -9,6 +9,7 @@ import {
   getChunkEnd,
   getPrevChunkStart,
 } from './utils';
+import { clearRsvpPosition, POSITION_KEY_PREFIX } from './persistence';
 import { compare as compareCFI } from 'foliate-js/epubcfi.js';
 import { XCFI } from '@/utils/xcfi';
 import { isRangeLike } from '@/utils/range';
@@ -39,10 +40,10 @@ const ESTIMATED_TTS_WPM_CEIL = 600;
 const ESTIMATED_MAX_WORDS_AHEAD = 60;
 const STORAGE_KEY_PREFIX = 'readest_rsvp_wpm_';
 const PUNCTUATION_PAUSE_KEY_PREFIX = 'readest_rsvp_pause_';
-const POSITION_KEY_PREFIX = 'readest_rsvp_pos_';
 const SPLIT_HYPHENS_KEY = 'readest_rsvp_split_hyphens';
 const CJK_CHAR_MODE_KEY = 'readest_rsvp_cjk_char_mode';
 const START_DELAY_KEY = 'readest_rsvp_start_delay';
+const RESUME_DELAY_KEY = 'readest_rsvp_resume_delay';
 const CHUNK_SIZE_KEY = 'readest_rsvp_chunk_size';
 const WARMUP_KEY = 'readest_rsvp_warmup';
 const LONG_WORD_DELAY_KEY = 'readest_rsvp_long_word_delay';
@@ -137,9 +138,13 @@ export class RSVPController extends EventTarget {
     if (savedCjkCharMode !== null) {
       this.state.cjkCharMode = savedCjkCharMode;
     }
-    const savedStartDelay = this.loadStartDelayFromStorage();
+    const savedStartDelay = this.loadDelayFromStorage(START_DELAY_KEY);
     if (savedStartDelay !== null) {
       this.state.startDelaySeconds = savedStartDelay;
+    }
+    const savedResumeDelay = this.loadDelayFromStorage(RESUME_DELAY_KEY);
+    if (savedResumeDelay !== null) {
+      this.state.resumeDelaySeconds = savedResumeDelay;
     }
     try {
       const chunkSize = parseInt(localStorage.getItem(CHUNK_SIZE_KEY) ?? '', 10);
@@ -375,9 +380,16 @@ export class RSVPController extends EventTarget {
     this.emitStateChange();
   }
 
-  private loadStartDelayFromStorage(): number | null {
+  setResumeDelay(seconds: number): void {
+    if (!START_DELAY_OPTIONS.includes(seconds)) return;
+    this.state.resumeDelaySeconds = seconds;
+    this.saveSetting(RESUME_DELAY_KEY, seconds.toString());
+    this.emitStateChange();
+  }
+
+  private loadDelayFromStorage(key: string): number | null {
     try {
-      const stored = localStorage.getItem(START_DELAY_KEY);
+      const stored = localStorage.getItem(key);
       if (stored !== null) {
         const parsed = parseInt(stored, 10);
         if (START_DELAY_OPTIONS.includes(parsed)) return parsed;
@@ -421,7 +433,7 @@ export class RSVPController extends EventTarget {
   }
 
   private clearPositionFromStorage(): void {
-    localStorage.removeItem(`${POSITION_KEY_PREFIX}${this.bookId}`);
+    clearRsvpPosition(this.bookId);
   }
 
   seedPosition(position: RsvpPosition, currentLocationCfi?: string | null): void {
@@ -596,7 +608,7 @@ export class RSVPController extends EventTarget {
 
     this.startCountdown(() => {
       this.scheduleNextWord();
-    });
+    }, this.state.startDelaySeconds);
   }
 
   pause(): void {
@@ -613,10 +625,10 @@ export class RSVPController extends EventTarget {
     this.emitStateChange();
     this.startCountdown(() => {
       this.scheduleNextWord();
-    });
+    }, this.state.resumeDelaySeconds ?? this.state.startDelaySeconds);
   }
 
-  private startCountdown(onComplete: () => void): void {
+  private startCountdown(onComplete: () => void, seconds: number): void {
     this.clearCountdown();
 
     // A delay of 0 means instant start — skip the countdown entirely. When TTS
@@ -627,7 +639,7 @@ export class RSVPController extends EventTarget {
       this.playbackStartTime ??= Date.now();
       onComplete();
     };
-    let count = this.state.startDelaySeconds;
+    let count = seconds;
     if (count <= 0 || this.#externallyDriven) {
       begin();
       return;
@@ -1166,9 +1178,14 @@ export class RSVPController extends EventTarget {
     if (wasPlaying) {
       this.state.playing = true;
       this.emitStateChange();
-      this.startCountdown(() => {
-        this.scheduleNextWord();
-      });
+      // A fixed-layout page is a section of its own: reading on to the next
+      // one is a page turn, not a fresh start, so it doesn't count down again.
+      this.startCountdown(
+        () => {
+          this.scheduleNextWord();
+        },
+        this.view.book?.rendition?.layout === 'pre-paginated' ? 0 : this.state.startDelaySeconds,
+      );
     }
   }
 

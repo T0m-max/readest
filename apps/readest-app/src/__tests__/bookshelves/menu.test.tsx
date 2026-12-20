@@ -10,6 +10,9 @@ import { readBookshelves } from '@/services/bookshelves/state';
 import { saveBookshelfDraft } from '@/services/bookshelves/persistence';
 import { readPendingBookshelves } from '@/services/bookshelves/journal';
 import { getGlobalBookshelfSort } from '@/services/bookshelves/sorting';
+import { useLibraryStore } from '@/store/libraryStore';
+import { navigateToLibrary } from '@/utils/nav';
+import type { Book } from '@/types/book';
 
 vi.mock('next/navigation', () => ({
   useRouter: () => ({ push: vi.fn() }),
@@ -34,7 +37,10 @@ beforeEach(() => {
     saveSettings: vi.fn().mockResolvedValue(undefined),
   });
 });
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  useLibraryStore.setState({ library: [] });
+});
 const env = {} as EnvConfigType;
 describe('bookshelf layouts from the View menu', () => {
   it('shows custom order and exits it through a normal sort choice without discarding saved positions', async () => {
@@ -124,6 +130,42 @@ describe('bookshelf layouts from the View menu', () => {
     expect(screen.getAllByText('Date Published')).toHaveLength(1);
     expect(screen.getAllByText('Progress Read')).toHaveLength(1);
   });
+  it("offers the library's Calibre columns as groupings (#8706)", async () => {
+    useLibraryStore.setState({
+      library: [
+        {
+          hash: 'h',
+          format: 'EPUB',
+          title: 'T',
+          author: 'A',
+          createdAt: 0,
+          updatedAt: 0,
+          metadata: {
+            calibreColumns: [
+              { label: 'shelf', name: 'Shelves', datatype: 'text', value: ['Fantasy'] },
+              { label: 'notes', name: 'Notes', datatype: 'comments', value: '<p>x</p>' },
+            ],
+          },
+        } as Book,
+      ],
+    });
+    render(<ViewMenu />);
+    // Columns can share a built-in grouping's name, so they sit under Calibre.
+    expect(screen.getByText('Calibre')).toBeTruthy();
+    expect(screen.queryByText('Notes')).toBeNull();
+    fireEvent.click(screen.getByText('Shelves'));
+    await waitFor(() =>
+      expect(useSettingsStore.getState().settings.libraryGroupBy).toBe('calibre:shelf'),
+    );
+    expect(vi.mocked(navigateToLibrary)).toHaveBeenLastCalledWith(
+      expect.anything(),
+      'groupBy=calibre%3Ashelf',
+    );
+  });
+  it('shows no Calibre section for a library without columns', () => {
+    render(<ViewMenu />);
+    expect(screen.queryByText('Calibre')).toBeNull();
+  });
   // Group by Author with no Then by picks Series automatically (#4307); the
   // list marks it "(Auto)" at rank 2, as the old Then by menu did.
   it('marks an automatic rank-2 pick as Auto until the list is customized', () => {
@@ -200,6 +242,40 @@ describe('bookshelf layouts from the View menu', () => {
       expect(order?.find((c) => c.by === 'title')?.ascending).toBe(false);
       expect(order?.find((c) => c.by === 'author')?.ascending).toBe(false);
     });
+  });
+  // #7893: both sections open collapsed, and each one reopens as the user left it.
+  it('opens Group by and Sort by collapsed, then remembers each one', async () => {
+    const section = (label: string) =>
+      screen.getByRole('listitem', { name: label }).querySelector('details')!;
+    const toggle = (label: string) => fireEvent.click(screen.getByRole('button', { name: label }));
+
+    const { unmount } = render(<ViewMenu />);
+    expect(section('Group by...').open).toBe(false);
+    expect(section('Sort by...').open).toBe(false);
+
+    toggle('Sort by...');
+    await waitFor(() =>
+      expect(useSettingsStore.getState().settings.librarySortByExpanded).toBe(true),
+    );
+    expect(useSettingsStore.getState().settings.libraryGroupByExpanded).toBe(false);
+    unmount();
+
+    const second = render(<ViewMenu />);
+    expect(section('Group by...').open).toBe(false);
+    expect(section('Sort by...').open).toBe(true);
+
+    toggle('Group by...');
+    toggle('Sort by...');
+    await waitFor(() => {
+      const { settings } = useSettingsStore.getState();
+      expect(settings.libraryGroupByExpanded).toBe(true);
+      expect(settings.librarySortByExpanded).toBe(false);
+    });
+    second.unmount();
+
+    render(<ViewMenu />);
+    expect(section('Group by...').open).toBe(true);
+    expect(section('Sort by...').open).toBe(false);
   });
   it('keeps shelf visibility and cover visibility in Bookshelves settings', () => {
     render(<ViewMenu />);

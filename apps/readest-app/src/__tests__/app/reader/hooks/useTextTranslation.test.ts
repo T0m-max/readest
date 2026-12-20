@@ -31,7 +31,9 @@ vi.mock('@/store/bookDataStore', () => ({
 vi.mock('@/store/readerProgressStore', () => ({ useBookProgress: () => null }));
 vi.mock('@/hooks/useTranslator', () => ({ useTranslator: () => ({ translate }) }));
 vi.mock('@/hooks/useTranslation', () => ({ useTranslation: () => (text: string) => text }));
-vi.mock('@/services/translators', () => ({ getTranslators: () => [] }));
+vi.mock('@/services/translators', () => ({
+  getTranslators: () => [{ name: 'deepl', answersInHtml: true }],
+}));
 
 describe('groupTextNodesByDocument', () => {
   it('keeps text nodes from separate iframe documents in separate observer groups', () => {
@@ -358,6 +360,57 @@ describe('useTextTranslation', () => {
     vi.unstubAllGlobals();
   });
 
+  // Draws one paragraph's translation and returns the drawn text.
+  const drawTranslation = async (provider: string, reply: string) => {
+    let onIntersect: IntersectionObserverCallback = () => {};
+    vi.stubGlobal(
+      'IntersectionObserver',
+      class {
+        constructor(callback: IntersectionObserverCallback) {
+          onIntersect = callback;
+        }
+        observe() {}
+        disconnect() {}
+      },
+    );
+    viewSettings.translationProvider = provider;
+    translate.mockImplementationOnce(async () => [reply]);
+    const view = document.createElement('div');
+    view.innerHTML = '<p>I guess that&#39;s just R&amp;D.</p>';
+    const paragraph = view.querySelector('p')!;
+    try {
+      renderHook(() => useTextTranslation('book-1', view));
+      onIntersect(
+        [{ isIntersecting: true, target: paragraph } as unknown as IntersectionObserverEntry],
+        {} as IntersectionObserver,
+      );
+      await waitFor(() => expect(paragraph.querySelector('.translation-target')).not.toBeNull());
+      const target = paragraph.querySelector('.translation-target')!;
+      expect(target.querySelector('b, i')).toBeNull();
+      return target.textContent;
+    } finally {
+      viewSettings.translationProvider = 'bing';
+      vi.unstubAllGlobals();
+    }
+  };
+
+  // #8721: Readest's DeepL service answers in HTML, `c&#39;est` for `c'est`. The
+  // plain-text path inserted that string as text, so the entity showed literally.
+  it('decodes a plain-text reply from a provider that answers in HTML', async () => {
+    const drawn = await drawTranslation(
+      'deepl',
+      'Je suppose que c&#39;est &quot;juste&quot; R&amp;D, &lt;b&gt; ou <i>pas</i>.',
+    );
+    expect(drawn).toBe('Je suppose que c\'est "juste" R&D, <b> ou <i>pas</i>.');
+  });
+
+  // A plain-text reply is text: decoding it would turn `&not…` into `¬…` and
+  // `&amp;` into `&`.
+  it('draws a reply from a plain-text provider as it came', async () => {
+    const reply = 'Voir https://example.com/?a=1&notebook=2 et &amp; &copy2026.';
+    expect(await drawTranslation('bing', reply)).toBe(reply);
+  });
+
   it('drops the DOM work when a translation resolves after unmount', async () => {
     let resolveTranslation: ((texts: string[]) => void) | undefined;
     translate.mockImplementationOnce(
@@ -399,6 +452,69 @@ describe('useTextTranslation', () => {
 
     view.remove();
     vi.unstubAllGlobals();
+  });
+
+  it.each([
+    { intersectDuringReset: false },
+    { intersectDuringReset: true },
+  ])('discards a previous language after a reset ($intersectDuringReset)', async ({
+    intersectDuringReset,
+  }) => {
+    const getViewSettings = readerState.getViewSettings;
+    let settings = { ...viewSettings, translateTargetLang: 'fr' };
+    readerState.getViewSettings = () => settings;
+    let resolveFrench!: (texts: string[]) => void;
+    let resolveSpanish!: (texts: string[]) => void;
+    translate
+      .mockImplementationOnce(() => new Promise((resolve) => (resolveFrench = resolve)))
+      .mockImplementationOnce(() => new Promise((resolve) => (resolveSpanish = resolve)));
+
+    let onIntersect!: IntersectionObserverCallback;
+    let observerCount = 0;
+    vi.stubGlobal(
+      'IntersectionObserver',
+      class {
+        constructor(callback: IntersectionObserverCallback) {
+          onIntersect = callback;
+          observerCount++;
+        }
+        observe() {
+          if (intersectDuringReset && observerCount === 2) showParagraph();
+        }
+        disconnect() {}
+      },
+    );
+    const view = document.createElement('div');
+    view.innerHTML = '<p>Source paragraph.</p>';
+    const paragraph = view.querySelector('p')!;
+    const showParagraph = () =>
+      onIntersect(
+        [{ isIntersecting: true, target: paragraph } as unknown as IntersectionObserverEntry],
+        {} as IntersectionObserver,
+      );
+
+    try {
+      vi.useFakeTimers();
+      const { rerender } = renderHook(() => useTextTranslation('book-1', view));
+      showParagraph();
+      settings = { ...settings, translateTargetLang: 'es' };
+      rerender();
+      if (!intersectDuringReset) showParagraph();
+
+      resolveFrench(['Paragraphe traduit.']);
+      await vi.advanceTimersByTimeAsync(50);
+      expect(paragraph.querySelector('.translation-target')).toBeNull();
+
+      resolveSpanish(['Párrafo traducido.']);
+      await vi.advanceTimersByTimeAsync(50);
+      const target = paragraph.querySelector('.translation-target');
+      expect(target?.textContent).toBe('Párrafo traducido.');
+      expect(target?.getAttribute('lang')).toBe('es');
+    } finally {
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+      readerState.getViewSettings = getViewSettings;
+    }
   });
 
   it('cancels a queued batch on unmount when translation was enabled after mount', async () => {
