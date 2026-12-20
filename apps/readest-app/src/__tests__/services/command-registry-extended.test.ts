@@ -192,6 +192,28 @@ describe('buildCommandRegistry', () => {
     expect(aiItems.length).toBeGreaterThan(0);
   });
 
+  describe('AI assistant in production', () => {
+    afterEach(() => {
+      delete window.__READEST_RUNTIME_CONFIG;
+      vi.unstubAllEnvs();
+    });
+
+    it.each([
+      ['tauri', true, false, true],
+      ['tauri', false, false, false],
+      ['web', false, true, true],
+      ['web', false, false, false],
+    ] as const)('platform %s, selfhost build %s, selfhost server %s', (platform, build, server, visible) => {
+      vi.stubEnv('NODE_ENV', 'production');
+      vi.stubEnv('NEXT_PUBLIC_APP_PLATFORM', platform);
+      vi.stubEnv('NEXT_PUBLIC_SELFHOST_BUILD', String(build));
+      window.__READEST_RUNTIME_CONFIG = { selfHosted: server };
+
+      const items = buildCommandRegistry(createMockOptions());
+      expect(items.some((i) => i.id === 'settings.ai.enableAssistant')).toBe(visible);
+    });
+  });
+
   it('should give each settings item keywords and section', () => {
     const items = buildCommandRegistry(createMockOptions());
     const settingsItems = items.filter((i) => i.category === 'settings');

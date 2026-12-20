@@ -30,6 +30,7 @@ export interface AISettings {
   // OpenAI-compatible provider (OpenRouter, Together, Groq, vLLM, ...).
   // Default base URL is OpenRouter's, but any compatible endpoint works.
   openrouterApiKey?: string;
+  openrouterTranslatorId?: string;
   openrouterBaseUrl?: string;
   openrouterModel?: string;
   openrouterEmbeddingModel?: string;

@@ -1,5 +1,9 @@
 // @vitest-environment happy-dom
 import { describe, test, expect, vi, beforeEach } from 'vitest';
+import { createOpenAICompatible } from '@ai-sdk/openai-compatible';
+import { findCustomTranslator } from '@/store/customTranslatorStore';
+
+vi.mock('@/store/customTranslatorStore', () => ({ findCustomTranslator: vi.fn() }));
 
 // mock fetch for provider tests
 const mockFetch = vi.fn();
@@ -41,6 +45,51 @@ import { getAIProvider } from '@/services/ai/providers';
 import { embed } from 'ai';
 import type { AISettings } from '@/services/ai/types';
 import { DEFAULT_AI_SETTINGS } from '@/services/ai/constants';
+
+describe('OpenAI translator reference', () => {
+  const translator = {
+    id: 'tr',
+    name: 'OpenAI',
+    type: 'openai-compatible' as const,
+    model: 'example',
+    baseUrl: 'https://api.openai.com/v1',
+    apiKey: 'test-key',
+    addedAt: 1,
+    updatedAt: 1,
+  };
+  const settings = {
+    ...DEFAULT_AI_SETTINGS,
+    provider: 'openrouter' as const,
+    openrouterTranslatorId: 'tr',
+  };
+  test('uses the chosen model and original endpoint without copying the key into settings', () => {
+    vi.mocked(findCustomTranslator).mockReturnValueOnce(translator);
+    const p = getAIProvider(settings);
+    expect(findCustomTranslator).toHaveBeenCalledWith('tr');
+    expect(createOpenAICompatible).toHaveBeenCalledWith(
+      expect.objectContaining({
+        apiKey: 'test-key',
+        baseURL: translator.baseUrl,
+      }),
+    );
+    const client = vi.mocked(createOpenAICompatible).mock.results.at(-1)!.value;
+    p.getModel();
+    p.getEmbeddingModel();
+    expect(client.chatModel).toHaveBeenCalledWith('example');
+    expect(client.textEmbeddingModel).toHaveBeenCalledWith('text-embedding-3-small');
+    expect(settings.openrouterApiKey).toBeUndefined();
+  });
+  test.each([
+    undefined,
+    { ...translator, disabled: true },
+    { ...translator, deletedAt: 2 },
+    { ...translator, baseUrl: 'https://api.openai.com.example.org/v1' },
+    { ...translator, apiKey: '' },
+  ])('does not fall back to another endpoint when the reference is unusable', (t) => {
+    vi.mocked(findCustomTranslator).mockReturnValueOnce(t);
+    expect(() => getAIProvider(settings)).toThrow(/unavailable/);
+  });
+});
 
 describe('OllamaProvider', () => {
   beforeEach(() => {

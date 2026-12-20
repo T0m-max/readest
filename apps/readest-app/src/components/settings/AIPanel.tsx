@@ -6,6 +6,7 @@ import { useTranslation } from '@/hooks/useTranslation';
 import { useSettingsStore } from '@/store/settingsStore';
 import { useEnv } from '@/context/EnvContext';
 import { getAIProvider } from '@/services/ai/providers';
+import { canUseOpenAITranslator } from '@/services/ai/selfHosted';
 import {
   fetchOpenRouterModels,
   type OpenRouterModelInfo,
@@ -73,6 +74,8 @@ const AIPanel: React.FC = () => {
   const { settings, setSettings, saveSettings } = useSettingsStore();
 
   const aiSettings: AISettings = settings?.aiSettings ?? DEFAULT_AI_SETTINGS;
+  const translators = settings?.customTranslators?.filter(canUseOpenAITranslator) ?? [];
+  const translatorId = aiSettings.openrouterTranslatorId;
 
   const [enabled, setEnabled] = useState(aiSettings.enabled);
   const [reedyEnabled, setReedyEnabled] = useState(aiSettings.reedy?.enabled ?? false);
@@ -197,11 +200,11 @@ const AIPanel: React.FC = () => {
   }, [enabled, openrouterUrl, openrouterKey, openrouterModel]);
 
   useEffect(() => {
-    if (provider === 'openrouter' && enabled && openrouterKey && openrouterUrl) {
+    if (provider === 'openrouter' && !translatorId && enabled && openrouterKey && openrouterUrl) {
       fetchOpenrouterModelList();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [provider, enabled, openrouterKey, openrouterUrl]);
+  }, [provider, enabled, openrouterKey, openrouterUrl, translatorId]);
 
   useEffect(() => {
     isMounted.current = true;
@@ -605,7 +608,32 @@ const AIPanel: React.FC = () => {
         </BoxedList>
       )}
 
-      {provider === 'openrouter' && (
+      {provider === 'openrouter' && (translators.length > 0 || translatorId) && (
+        <BoxedList title={_('AI Translator')} className={disabledSection}>
+          <SettingsRow label={_('Custom Translators')}>
+            <select
+              className='select select-sm max-w-[65%]'
+              aria-label={_('AI Translator')}
+              disabled={!enabled}
+              value={translatorId ?? ''}
+              onChange={(e) => saveAiSetting('openrouterTranslatorId', e.target.value || undefined)}
+            >
+              <option value=''>{_('Custom')}</option>
+              {translatorId && !translators.some((t) => t.id === translatorId) && (
+                <option value={translatorId} disabled>
+                  {_('Unavailable')}
+                </option>
+              )}
+              {translators.map((t) => (
+                <option key={t.id} value={t.id}>
+                  {t.name} · {t.model}
+                </option>
+              ))}
+            </select>
+          </SettingsRow>
+        </BoxedList>
+      )}
+      {provider === 'openrouter' && !translatorId && (
         <BoxedList
           title={_('OpenAI Compatible Configuration')}
           description={_(
