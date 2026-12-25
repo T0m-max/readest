@@ -1,4 +1,5 @@
 import type { LanguageModel } from 'ai';
+import { isModernGPT, isOpenAIEndpoint } from '@/services/ai/selfHosted';
 import { getAIFetch } from '@/services/ai/utils/httpFetch';
 import { getPromptTemplate } from '@/store/customTranslatorStore';
 import { md5Fingerprint } from '@/utils/md5';
@@ -127,12 +128,20 @@ export const generateChatText = async (
   if (config.type === 'apple-intelligence') return generateOnDeviceText(config, options);
   const [{ generateText, streamText }] = await loadSDK();
   const { json, format: _format, onText, onProgress, ...settings } = options;
+  const modelId = config.model ?? '';
+  const responses = isOpenAIEndpoint(config.baseUrl) && isModernGPT(modelId);
   const run = async (thinkingOff: boolean, jsonMode: boolean) => {
-    const model = await createChatModel(config, {
-      ...(thinkingOff && thinkingOffParams(config.baseUrl ?? '')),
-      ...(jsonMode && { response_format: { type: 'json_object' } }),
-    });
-    const args = { ...settings, model, temperature: config.temperature };
+    const model = responses
+      ? (await import('@/services/ai/providers/openaiResponses')).createResponsesModel(
+          modelId,
+          config.apiKey ?? '',
+          { json: jsonMode, thinkingOff },
+        )
+      : await createChatModel(config, {
+          ...(thinkingOff && thinkingOffParams(config.baseUrl ?? '')),
+          ...(jsonMode && { response_format: { type: 'json_object' } }),
+        });
+    const args = { ...settings, model, temperature: responses ? undefined : config.temperature };
     if (!onText) {
       const { text } = await generateText(args);
       return text;
@@ -164,11 +173,13 @@ export const generateChatText = async (
     settings.abortSignal.throwIfAborted();
     return text;
   };
+
   const key = `${config.baseUrl}\n${config.model}`;
   const ask = (jsonMode: boolean) =>
     config.thinking === 'off'
       ? withFallback(`thinking\n${key}`, (off) => run(off, jsonMode))
       : run(false, jsonMode);
+  if (responses) return ask(!!json);
   return json ? withFallback(`json\n${key}`, ask) : ask(false);
 };
 

@@ -1,4 +1,5 @@
 import { embed, embedMany } from 'ai';
+import { isModernGPT } from '@/services/ai/selfHosted';
 import { getAIProvider } from '@/services/ai/providers';
 import type { AISettings } from '@/services/ai/types';
 import type { ChatModel } from './ChatModel';
@@ -17,8 +18,15 @@ export interface ReedyModels {
 
 export function createReedyModels(settings: AISettings): ReedyModels {
   const provider = getAIProvider(settings);
+  const model = provider.getModel();
+  const id =
+    settings.provider === 'openrouter' && settings.openrouterTranslatorId
+      ? typeof model === 'string'
+        ? model
+        : model.modelId
+      : chatModelIdFor(settings);
   return {
-    chat: adaptChatModel(provider.getModel(), chatModelIdFor(settings)),
+    chat: adaptChatModel(model, id),
     embedding: adaptEmbeddingModel(
       provider.getEmbeddingModel(),
       embeddingModelIdFor(settings),
@@ -57,7 +65,8 @@ const CONTEXT_WINDOW_TABLE: Array<{
   },
   // OpenAI
   {
-    match: (id) => id.includes('gpt-5') || id.includes('gpt-4.1') || id.includes('gpt-4o'),
+    match: (id) =>
+      isModernGPT(id.replace(/^openai\//, '')) || id.includes('gpt-4.1') || id.includes('gpt-4o'),
     contextWindow: 128_000,
     reservedOutput: 4_096,
     supportsTools: true,
