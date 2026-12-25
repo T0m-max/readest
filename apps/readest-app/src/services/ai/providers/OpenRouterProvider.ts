@@ -4,13 +4,15 @@ import type { AIProvider, AISettings, AIProviderName } from '../types';
 import { aiLogger } from '../logger';
 import { AI_TIMEOUTS } from '../utils/retry';
 import { getAIFetch } from '../utils/httpFetch';
+import { isModernGPT, isOpenAIEndpoint } from '../selfHosted';
+import { createResponsesModel } from './openaiResponses';
 
 const DEFAULT_BASE_URL = 'https://openrouter.ai/api/v1';
 const DEFAULT_MODEL = 'openai/gpt-4o-mini';
 const DEFAULT_EMBEDDING_MODEL = 'openai/text-embedding-3-small';
 
 /**
- * Provider for any OpenAI-compatible /v1/chat/completions endpoint, with
+ * Provider for OpenAI Responses and compatible Chat Completions endpoints, with
  * OpenRouter as the default. Users supply their own API key and base URL.
  *
  * Distinct from `AIGatewayProvider` (which is bound to Vercel AI Gateway's
@@ -62,11 +64,16 @@ export class OpenRouterProvider implements AIProvider {
 
   getModel(): LanguageModel {
     const modelId = this.settings.openrouterModel || DEFAULT_MODEL;
+    if (isOpenAIEndpoint(this.baseUrl) && isModernGPT(modelId)) {
+      return createResponsesModel(modelId, this.apiKey);
+    }
     return this.client.chatModel(modelId);
   }
 
   getEmbeddingModel(): EmbeddingModel {
-    const modelId = this.settings.openrouterEmbeddingModel || DEFAULT_EMBEDDING_MODEL;
+    const modelId =
+      this.settings.openrouterEmbeddingModel ||
+      (isOpenAIEndpoint(this.baseUrl) ? 'text-embedding-3-small' : DEFAULT_EMBEDDING_MODEL);
     return this.client.textEmbeddingModel(modelId);
   }
 

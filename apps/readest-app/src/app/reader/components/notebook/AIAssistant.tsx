@@ -356,6 +356,7 @@ const LegacyAIAssistant = ({ bookKey }: AIAssistantProps) => {
   const progress = useBookProgress(bookKey);
 
   const [isLoading, setIsLoading] = useState(true);
+  const [indexError, setIndexError] = useState('');
   const [isIndexing, setIsIndexing] = useState(false);
   const [indexProgress, setIndexProgress] = useState<EmbeddingProgress | null>(null);
   const [indexed, setIndexed] = useState(false);
@@ -383,6 +384,7 @@ const LegacyAIAssistant = ({ bookKey }: AIAssistantProps) => {
 
   // check if book is indexed on mount
   useEffect(() => {
+    setIndexError('');
     if (!bookHash || !backend) {
       setIsLoading(false);
       return;
@@ -410,13 +412,18 @@ const LegacyAIAssistant = ({ bookKey }: AIAssistantProps) => {
 
   const handleIndex = useCallback(async () => {
     if (!bookData?.bookDoc || !aiSettings || !backend) return;
+    setIndexError('');
     setIsIndexing(true);
     try {
       await backend.indexBook(bookData.bookDoc, bookHash, { onProgress: setIndexProgress });
       // A width change by another book can drop this one's index mid-run.
       setIndexed(await backend.isIndexed(bookHash));
     } catch (e) {
-      aiLogger.rag.indexError(bookHash, (e as Error).message);
+      if ((e as Error)?.name !== 'AbortError') {
+        const message = e instanceof Error ? e.message : String(e);
+        aiLogger.rag.indexError(bookHash, message);
+        setIndexError(message);
+      }
     } finally {
       setIsIndexing(false);
       setIndexProgress(null);
@@ -471,6 +478,11 @@ const LegacyAIAssistant = ({ bookKey }: AIAssistantProps) => {
             {_('Enable AI search and chat for this book')}
           </p>
         </div>
+        {indexError && (
+          <p role='alert' className='text-error max-w-full text-xs break-words select-text'>
+            {indexError}
+          </p>
+        )}
         <Button onClick={handleIndex} size='sm' className='h-8 text-xs'>
           <BookOpenIcon className='me-1.5 size-3.5' />
           {_('Start Indexing')}

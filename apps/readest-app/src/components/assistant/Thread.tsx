@@ -6,6 +6,7 @@ import {
   AssistantIf,
   BranchPickerPrimitive,
   ComposerPrimitive,
+  ErrorPrimitive,
   MessagePrimitive,
   ThreadPrimitive,
   useAssistantState,
@@ -299,6 +300,10 @@ const AssistantMessage: FC<AssistantMessageProps> = ({ sources = [], onSourceCli
           </div>
         </div>
 
+        <ErrorPrimitive.Message
+          role='alert'
+          className='text-error max-w-full text-xs break-words select-text'
+        />
         <AssistantIf condition={(s) => s.message.status?.type !== 'running'}>
           <div className='animate-in fade-in mt-0.5 flex h-6 w-full items-center justify-start gap-0.5 duration-300'>
             <ActionBarPrimitive.Root className='-ml-1 flex items-center gap-0.5'>

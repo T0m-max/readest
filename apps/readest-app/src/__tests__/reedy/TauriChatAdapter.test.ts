@@ -234,14 +234,16 @@ describe('TauriChatAdapter wiring (M1.11)', () => {
       sourceStore: new ReedySourceStore(),
     }));
 
-    await expect(
-      drainRun(
-        adapter.run({
-          messages: [{ role: 'user', content: [{ type: 'text', text: 'rabbit' }] }],
-          abortSignal: undefined,
-        } as unknown as Parameters<typeof adapter.run>[0]) as AsyncIterable<unknown>,
-      ),
-    ).rejects.toThrow('Unauthorized');
+    const run = adapter.run({
+      messages: [{ role: 'user', content: [{ type: 'text', text: 'rabbit' }] }],
+      abortSignal: undefined,
+    } as unknown as Parameters<typeof adapter.run>[0]) as AsyncIterable<unknown>;
+    const parts = [];
+    for await (const part of run) parts.push(part);
+    expect(parts).toEqual([
+      { content: [{ type: 'text', text: 'Hi' }] },
+      { status: { type: 'incomplete', reason: 'error', error: 'Unauthorized' } },
+    ]);
   });
 
   it('onTurnStart fires synchronously before the stream begins so the UI can subscribe', async () => {
