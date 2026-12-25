@@ -64,7 +64,7 @@ vi.mock('@pdfjs/pdf.min.mjs', () => {
         page._intentStates.set('display', { renderTasks: new Set([{ task }]), operatorList });
         return task;
       },
-      streamTextContent: vi.fn(async () => ({})),
+      streamTextContent: vi.fn(async () => new ReadableStream()),
       getAnnotations: vi.fn(async () => []),
     };
     return page;
@@ -252,6 +252,18 @@ describe('PDF getImageAt (#6558)', () => {
     expect(doc.getImageAt!(336, 1568.5)).toBeNull();
     expect(doc.getImageAt!(559.5, 1456)).toEqual(expect.any(Function));
     expect(doc.getImageAt!(560.5, 1456)).toBeNull();
+  });
+
+  it('finds it where a page with its margins cropped shows it (#4021)', async () => {
+    operatorList = PHOTO;
+    const doc = await renderWith();
+    // The crop shifts the page 40 px left and 80 px up in its frame.
+    doc.querySelector('#canvas')!.getBoundingClientRect = () => new DOMRect(-40, -80, 600, 800);
+    // The photo is at x 50..250, y 600..700 on the page.
+    expect(doc.getImageAt!(15, 525)).toEqual(expect.any(Function));
+    expect(doc.getImageAt!(205, 615)).toEqual(expect.any(Function));
+    expect(doc.getImageAt!(215, 570)).toBeNull();
+    expect(doc.getImageAt!(100, 650)).toBeNull();
   });
 
   it('covers a page-sized scan too', async () => {

@@ -81,7 +81,7 @@ use tauri_plugin_native_bridge::{NativeBridgeExt, OpenExternalUrlRequest};
 use tauri_plugin_oauth::start;
 #[cfg(not(target_os = "android"))]
 use tauri_plugin_opener::OpenerExt;
-use transfer_file::{download_file, upload_file};
+use transfer_file::{cancel_download, download_file, upload_file};
 
 #[cfg(any(desktop, target_os = "ios"))]
 fn allow_file_in_scopes<R: tauri::Runtime>(app: &AppHandle<R>, files: Vec<PathBuf>) {
@@ -677,6 +677,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             start_server,
             download_file,
+            cancel_download,
             upload_file,
             get_environment_variable,
             get_executable_dir,
@@ -849,6 +850,18 @@ pub fn run() {
     #[cfg(windows)]
     let builder = builder.on_window_event(windows::tray::on_window_event);
 
+    #[cfg(windows)]
+    let builder = builder.plugin(
+        tauri::plugin::Builder::<_, ()>::new("zoom-guard")
+            .js_init_script_on_all_frames(include_str!("windows/zoom_guard.js"))
+            .build(),
+    );
+
+    #[cfg(all(target_os = "android", not(dev)))]
+    let context = tauri::tauri_build_context!();
+    #[cfg(not(all(target_os = "android", not(dev))))]
+    let context = tauri::generate_context!();
+
     builder
         .setup(|#[allow(unused_variables)] app| {
             // When running with the webdriver feature (E2E/integration tests),
@@ -952,7 +965,14 @@ pub fn run() {
             let init_script = format!(
                 r#"
                     window.__READEST_APP_RUN_ID__ = "{app_run_id}";
-                    if ({is_eink}) window.__READEST_IS_EINK = true;
+                    if ({is_eink}) {{
+                        window.__READEST_IS_EINK = true;
+                        // The settings, which may turn this off, load after the first paint.
+                        // Android also runs this script in the books' frames.
+                        if (window === window.top) {{
+                            document.documentElement.setAttribute('data-eink', 'true');
+                        }}
+                    }}
                     if ({cli_access}) window.__READEST_CLI_ACCESS = true;
                     if ({is_appimage}) window.__READEST_IS_APPIMAGE = true;
                     if ({updater_disabled}) window.__READEST_UPDATER_DISABLED = true;
@@ -987,11 +1007,6 @@ pub fn run() {
             let app_handle = app.handle().clone();
             let win_builder = WebviewWindowBuilder::new(app, "main", WebviewUrl::default())
                 .background_throttling(BackgroundThrottlingPolicy::Disabled)
-                .background_color(if is_eink {
-                    tauri::window::Color(255, 255, 255, 255)
-                } else {
-                    tauri::window::Color(50, 49, 48, 255)
-                })
                 .initialization_script(&init_script)
                 .on_navigation(move |url| {
                     if url.scheme() == "alipays" || url.scheme() == "alipay" {
@@ -1017,6 +1032,11 @@ pub fn run() {
                     }
                     true
                 });
+
+            // On Android, MainActivity picks this colour (LaunchTheme.kt).
+            #[cfg(not(target_os = "android"))]
+            let win_builder =
+                win_builder.background_color(tauri::window::Color(50, 49, 48, 255));
 
             #[cfg(desktop)]
             let win_builder = {
@@ -1052,7 +1072,9 @@ pub fn run() {
                 {
                     builder = builder
                         .transparent(false)
-                        .scroll_bar_style(ScrollBarStyle::FluentOverlay);
+                        .scroll_bar_style(ScrollBarStyle::FluentOverlay)
+                        // Touchpad pinches, see windows/zoom_guard.js.
+                        .zoom_hotkeys_enabled(true);
                 }
                 #[cfg(target_os = "linux")]
                 {
@@ -1155,7 +1177,7 @@ pub fn run() {
 
             Ok(())
         })
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("error while running tauri application")
         .run(
             #[allow(unused_variables)]

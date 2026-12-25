@@ -90,6 +90,38 @@ describe('BooxHandwritingBackend', () => {
     expect(h.startRawDrawing).not.toHaveBeenCalled();
   });
 
+  describe('with a start still under way', () => {
+    // The device can run two commands sent together out of order.
+    const pendingStart = async () => {
+      const backend = new BooxHandwritingBackend();
+      let run = () => {};
+      h.startRawDrawing.mockImplementationOnce(() => new Promise<void>((done) => (run = done)));
+      const started = backend.start(rect, (x, y) => [x, y], pen);
+      await vi.waitFor(() => expect(h.startRawDrawing).toHaveBeenCalled());
+      return { backend, started, run: () => run() };
+    };
+
+    it('stops only once the start has run', async () => {
+      const { backend, started, run } = await pendingStart();
+      const stopped = backend.stop();
+      await new Promise((resolve) => setTimeout(resolve));
+      expect(h.stopRawDrawing).not.toHaveBeenCalled();
+      run();
+      await Promise.all([started, stopped]);
+      expect(h.stopRawDrawing).toHaveBeenCalledTimes(1);
+    });
+
+    it('leaves a session started again meanwhile alone', async () => {
+      const { backend, started, run } = await pendingStart();
+      const stopped = backend.stop();
+      const again = backend.start(rect, (x, y) => [x, y], pen);
+      run();
+      await Promise.all([started, stopped, again]);
+      expect(h.startRawDrawing).toHaveBeenCalledTimes(2);
+      expect(h.stopRawDrawing).not.toHaveBeenCalled();
+    });
+  });
+
   it('subscribes to pen batches once per session', async () => {
     const backend = new BooxHandwritingBackend();
     await backend.start(rect, (x, y) => [x, y], pen);
@@ -164,7 +196,10 @@ describe('HandwritingService on the BOOX path', () => {
     h.onPenBatch!({ kind: 'DRAW_END', points });
     service.setEraseMode(true);
     expect(h.startRawDrawing).toHaveBeenLastCalledWith(expect.objectContaining({ erasing: true }));
+    const erased = vi.fn(() => editor.strokes('page:1').map(({ id }) => id));
+    service.setPages(() => null, erased);
     h.onPenBatch!({ kind: 'DRAW_END', points });
+    expect(erased).toHaveBeenCalledOnce();
     expect(editor.strokes('page:1')).toHaveLength(0);
     h.startRawDrawing.mockClear();
     service.setEraseMode(true);

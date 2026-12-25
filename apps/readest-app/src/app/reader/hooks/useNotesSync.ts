@@ -6,11 +6,12 @@ import { useBookDataStore, useBookConfig } from '@/store/bookDataStore';
 import { useReaderStore } from '@/store/readerStore';
 import { SYNC_NOTES_INTERVAL_SEC } from '@/services/constants';
 import { throttle } from '@/utils/throttle';
-import { getXPointerFromCFI, getCFIFromXPointer, getCFIFromXPointerRange } from '@/utils/xcfi';
-import { getCFIFromCrossPointAnchor, getCrossPointAnchorFromCFI } from '@/utils/crosspointClipping';
+import { getXPointerFromCFI, getCFIFromXPointer, createXPointerRangeConverter } from '@/utils/xcfi';
+import { createCrossPointConverter } from '@/utils/crosspointClipping';
 import { getIndexFromCfi } from '@/utils/cfi';
 import { getCFIFromPageText, needsPageTextAnchor } from '@/utils/pageTextAnchor';
 import { incomingNoteWins, latestChangeAt, nextBooknoteStamp } from '@/utils/booknoteStamp';
+import { mergeInkNotes } from '@/services/handwriting/inkMerge';
 import { removeBookNoteOverlays } from '../utils/annotatorUtil';
 
 export const useNotesSync = (bookKey: string) => {
@@ -81,6 +82,8 @@ export const useNotesSync = (bookKey: string) => {
     const view = getView(bookKey);
 
     const enriched: BookNote[] = [];
+    const section = {};
+    const clippings = bookData.bookDoc && createCrossPointConverter(bookData.bookDoc, section);
     for (let note of notes) {
       // KOReader turns any pulled note with an xpointer into a highlight, so a
       // drawing or a form answer never gets one; without it every plugin
@@ -97,7 +100,8 @@ export const useNotesSync = (bookKey: string) => {
               content.doc,
               content.index || 0,
               bookData.bookDoc ?? undefined,
-              bookData.book?.format,
+              book.format,
+              section,
             );
             note = {
               ...note,
@@ -114,12 +118,12 @@ export const useNotesSync = (bookKey: string) => {
           // Conversion failed — push without xpointers
         }
       }
-      if (needsCrossPointAnchor(note) && bookData.bookDoc) {
+      if (needsCrossPointAnchor(note) && clippings) {
         anchorTriedRef.current.set(note.id, note.cfi);
         try {
           // No new stamp: an anchor isn't an edit, and a stamp would let this
           // copy beat a newer one on the server, which stores an anchor by itself.
-          const crosspoint = await getCrossPointAnchorFromCFI(note.cfi, bookData.bookDoc);
+          const crosspoint = await clippings.toAnchor(note.cfi);
           if (crosspoint) note = { ...note, crosspoint };
         } catch {
           // Conversion failed — push without it
@@ -160,7 +164,9 @@ export const useNotesSync = (bookKey: string) => {
     }
 
     const view = getView(bookKey);
+    let convertRange: ReturnType<typeof createXPointerRangeConverter> | undefined;
     const converted: BookNote[] = [];
+    const clippings = bookData.bookDoc && createCrossPointConverter(bookData.bookDoc);
     for (const note of notes) {
       if (note.deletedAt) {
         // A tombstone only needs its id to mark the local copy deleted; never
@@ -171,19 +177,12 @@ export const useNotesSync = (bookKey: string) => {
           let cfi: string | null | undefined;
           if (!note.xpointer0) {
             // A clipping a CrossPoint reader synced.
-            if (bookData.bookDoc && book.format === 'EPUB') {
-              cfi = await getCFIFromCrossPointAnchor(
-                note.crosspoint!,
-                note.text ?? '',
-                bookData.bookDoc,
-              );
+            if (clippings && book.format === 'EPUB') {
+              cfi = await clippings.toCFI(note.crosspoint!, note.text ?? '');
             }
           } else if (note.xpointer1) {
-            cfi = await getCFIFromXPointerRange(
-              note.xpointer0,
-              note.xpointer1,
-              bookData.bookDoc ?? undefined,
-            );
+            convertRange ??= createXPointerRangeConverter(bookData.bookDoc ?? undefined);
+            cfi = await convertRange(note.xpointer0, note.xpointer1);
           } else {
             const contents = view?.renderer.getContents() ?? [];
             const primaryIndex = view?.renderer.primaryIndex;
@@ -313,6 +312,8 @@ export const useNotesSync = (bookKey: string) => {
       const oldNotes = config?.booknotes ?? [];
       const existingNote = oldNotes.find((oldNote) => oldNote.id === note.id);
       if (existingNote) {
+        // Strokes drawn since the push merge into the reply like any others.
+        if (existingNote.type === 'ink' && note.inkMeta) return mergeInkNotes(existingNote, note);
         const pushedAt = pushedAtRef.current.get(note.id);
         if (
           pushedAt !== undefined &&
@@ -337,6 +338,7 @@ export const useNotesSync = (bookKey: string) => {
             note,
           );
         }
+        if (existingNote.type === 'ink') return mergeInkNotes(existingNote, note);
         if (incomingNoteWins(existingNote, note)) {
           // A tombstone from KOReader carries no cfi; keep the local anchor or
           // setConfig discards the note instead of recording the deletion. The

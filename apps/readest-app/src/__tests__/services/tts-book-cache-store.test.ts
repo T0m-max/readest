@@ -123,8 +123,13 @@ import {
   setTTSCacheConfig,
 } from '@/services/tts/providers/bookCacheStore';
 import { SqliteTTSCacheStore } from '@/services/tts/providers/sqliteCacheStore';
+import type { SectionMark } from '@/services/tts/providers/cache';
 import type { BookDataKind } from '@/services/sync/bookData/engine';
 import type { AppService } from '@/types/system';
+
+// Marks whose text is their label: a label keeps its sentence.
+const toMarks = (labels: string[]): SectionMark[] =>
+  labels.map((label) => ({ label, text: label }));
 
 const BOUNDARIES = [{ offset: 0, duration: 1_000_000, text: 'word' }];
 const entry = () => ({
@@ -173,6 +178,18 @@ describe('BookTTSCacheStore', () => {
     expect(openDatabase).not.toHaveBeenCalled();
   });
 
+  test('opening Hamlet during a library download keeps the audio readable after dismissal', async () => {
+    const hamlet = () => 'f48a9d0221d0d3237f6a0a376bcee71f';
+    const library = new BookTTSCacheStore(appService, hamlet, 1024 * 1024);
+    const reader = new BookTTSCacheStore(appService, hamlet, 1024 * 1024);
+    await Promise.all([library.open(), reader.open()]);
+    expect(openDatabase).toHaveBeenCalledTimes(1);
+    await library.put('Hamlet', entry());
+    await library.close();
+    expect(await reader.get('Hamlet')).not.toBeNull();
+    await reader.close();
+  });
+
   test('opens the per-book database lazily and round-trips entries', async () => {
     const store = new BookTTSCacheStore(appService, () => 'hash123', 1024 * 1024);
     await store.put('k', entry(), { provider: 'edge-tts', voice: 'v1' });
@@ -204,7 +221,7 @@ describe('BookTTSCacheStore', () => {
       packFs: packState.fs,
     });
     await sqliteStore.beginDownloadSections([7]);
-    await sqliteStore.registerSectionMarks(7, ['0:a']);
+    await sqliteStore.registerSectionMarks(7, toMarks(['0:a']));
     await sqliteStore.put('k1', entry());
     await sqliteStore.recordMarkKey(7, 0, 'k1');
     await sqliteStore.compact();
@@ -239,7 +256,7 @@ describe('BookTTSCacheStore', () => {
       packFs: packState.fs,
     });
     await sqliteStore.beginDownloadSections([7]);
-    await sqliteStore.registerSectionMarks(7, ['0:a']);
+    await sqliteStore.registerSectionMarks(7, toMarks(['0:a']));
     await sqliteStore.put('k1', entry());
     await sqliteStore.recordMarkKey(7, 0, 'k1');
     await sqliteStore.compact();
@@ -284,7 +301,7 @@ describe('BookTTSCacheStore', () => {
       budgetBytes: 1024 * 1024,
       packFs: packState.fs,
     });
-    await sqliteStore.registerSectionMarks(7, ['0:a']);
+    await sqliteStore.registerSectionMarks(7, toMarks(['0:a']));
     await sqliteStore.put('k1', entry());
     await sqliteStore.recordMarkKey(7, 0, 'k1');
     await sqliteStore.compact();
@@ -638,13 +655,14 @@ describe('BookTTSCacheStore', () => {
   test('an open failure degrades to a no-op cache', async () => {
     openDatabase.mockRejectedValue(new Error('locked'));
     const store = new BookTTSCacheStore(appService, () => 'hash123', 1024 * 1024);
+    await expect(store.canStoreDownloads()).resolves.toBe(false);
     await expect(store.put('k', entry())).resolves.toBeUndefined();
     await expect(store.get('k')).resolves.toBeNull();
   });
 
   test('manifest registration flows through and close compacts once', async () => {
     const store = new BookTTSCacheStore(appService, () => 'hash123', 1024 * 1024);
-    await store.registerSectionMarks(7, ['0:a', '0:b']);
+    await store.registerSectionMarks(7, toMarks(['0:a', '0:b']));
     await store.put('k1', entry());
     await store.recordMarkKey(7, 0, 'k1');
     await store.put('k2', entry());
@@ -657,7 +675,7 @@ describe('BookTTSCacheStore', () => {
 
   test('close waits for an active compaction before closing the database', async () => {
     const store = new BookTTSCacheStore(appService, () => 'hash123', 1024 * 1024);
-    await store.registerSectionMarks(7, ['0:a']);
+    await store.registerSectionMarks(7, toMarks(['0:a']));
     await store.put('k1', entry());
     await store.recordMarkKey(7, 0, 'k1');
     const writing = Promise.withResolvers<void>();
@@ -714,7 +732,7 @@ describe('BookTTSCacheStore', () => {
       packFs: packState.fs,
     });
     await sqliteStore.beginDownloadSections([7]);
-    await sqliteStore.registerSectionMarks(7, ['0:a']);
+    await sqliteStore.registerSectionMarks(7, toMarks(['0:a']));
     await sqliteStore.put('k1', entry());
     await sqliteStore.recordMarkKey(7, 0, 'k1');
     await sqliteStore.compact();
@@ -777,7 +795,7 @@ describe('BookTTSCacheStore', () => {
       packFs: packState.fs,
     });
     await sqliteStore.beginDownloadSections([7]);
-    await sqliteStore.registerSectionMarks(7, ['0:a']);
+    await sqliteStore.registerSectionMarks(7, toMarks(['0:a']));
     await sqliteStore.put('k1', entry());
     await sqliteStore.recordMarkKey(7, 0, 'k1');
     await sqliteStore.compact();

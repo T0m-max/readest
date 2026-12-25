@@ -20,6 +20,7 @@ import { CapturedPageTurn, CapturedTurnStyle, type CapturedTurnHost } from '../u
 import { NativePageTurn, type NativePaperResult } from '../utils/nativePageTurn';
 import { RetainedPageTurn } from '../utils/retainedPageTurn';
 import { PageTurnBuffer } from '../utils/pageTurnBuffer';
+import { isTurnTaken } from '../utils/readerTurn';
 import {
   createTurnGestureIntent as createArenaIntent,
   NATIVE_CAPTURED_TURN_ATTRIBUTE,
@@ -241,7 +242,7 @@ const waitForPdfRedraw = (renderer: EventTarget) =>
 // Whether the visible section's document holds a non-collapsed selection —
 // the same condition the paginator's native swipe bows out on (#onTouchMove
 // selection gate), mirrored for the captured-turn interceptor.
-const hasActiveSelection = (view: FoliateView) => {
+export const hasActiveSelection = (view: FoliateView) => {
   const { renderer } = view;
   const doc = renderer.getContents().find((c) => c.index === renderer.primaryIndex)?.doc;
   const selection = doc?.getSelection();
@@ -396,7 +397,8 @@ export const useCapturedTurn = (bookKey: string, viewRef: React.RefObject<Foliat
     // The foliate view.prev/next return the turn's promise; navigate() awaits
     // it so the overlay only starts animating once the instant jump underneath
     // has landed.
-    type TurnFn = (distance?: number) => Promise<void>;
+    type TurnOptions = { discrete?: boolean };
+    type TurnFn = (distance?: number, options?: TurnOptions) => Promise<void>;
     const originals: { prev: TurnFn; next: TurnFn } = {
       prev: view.prev.bind(view),
       next: view.next.bind(view),
@@ -917,7 +919,7 @@ export const useCapturedTurn = (bookKey: string, viewRef: React.RefObject<Foliat
     document.addEventListener('visibilitychange', handleVisibilityChange);
     schedulePreparedCapture();
 
-    const capturedTurn = async (forward: boolean, distance?: number) => {
+    const capturedTurn = async (forward: boolean, distance?: number, options?: TurnOptions) => {
       const viewSettings = getViewSettings(bookKey);
       const boundary = forward ? view.renderer.atEnd : view.renderer.atStart;
       const autoScrolling = useReaderStore.getState().viewStates[bookKey]?.autoScrollEnabled;
@@ -929,7 +931,7 @@ export const useCapturedTurn = (bookKey: string, viewRef: React.RefObject<Foliat
       // an animated turn.
       const zooming = view.renderer.hasAttribute('pinching');
       if (!viewSettings || !style || zooming || isProgrammaticTurnBlockedByOverlay()) {
-        return forward ? originals.next(distance) : originals.prev(distance);
+        return forward ? originals.next(distance, options) : originals.prev(distance, options);
       }
       const programmaticTurn = Symbol('captured-turn');
       programmaticTurnsInFlightRef.current.add(programmaticTurn);
@@ -1023,8 +1025,9 @@ export const useCapturedTurn = (bookKey: string, viewRef: React.RefObject<Foliat
     // isAutoTurning guard up until the turn settles — discarding it resolves
     // awaiters ~300ms early, and the #873 selection scroll-pin then snaps the
     // still-animating page straight back (nightly Android e2e regression).
-    view.prev = (distance?: number) => capturedTurn(false, distance);
-    view.next = (distance?: number) => capturedTurn(true, distance);
+    view.prev = (distance?: number, options?: TurnOptions) =>
+      capturedTurn(false, distance, options);
+    view.next = (distance?: number, options?: TurnOptions) => capturedTurn(true, distance, options);
 
     return () => {
       cleanedUp = true;
@@ -1290,7 +1293,10 @@ export const useCapturedTurn = (bookKey: string, viewRef: React.RefObject<Foliat
           setLayeredTurnTouchClaimed(bookKey, true);
           gestureClaimed.current = true;
           turnOwnsTouch.current = true;
-          if (forward ? currentView.renderer.atEnd : currentView.renderer.atStart) {
+          if (
+            isTurnTaken(currentView, forward) ||
+            (forward ? currentView.renderer.atEnd : currentView.renderer.atStart)
+          ) {
             controller.releasePreparedCapture();
             return true;
           }

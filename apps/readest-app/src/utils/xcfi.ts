@@ -593,18 +593,9 @@ export class XCFI {
         if (index < 0) throw new Error(`Element ${segment} is in an earlier section`);
       }
 
-      // Find child elements with matching tag name. effectiveChildren drops
-      // cfi-inert nodes and hoists cfi-skip wrappers, so a layout-only wrapper
-      // doesn't shift indices relative to KOReader's wrapper-less DOM.
-      const children = this.effectiveChildren(current).filter(
-        (child) => this.tagOf(child) === tagName?.toLowerCase(),
-      );
-
-      if (index >= children.length) {
-        throw new Error(`Element index ${index} out of bounds for tag ${tagName}`);
-      }
-
-      current = children[index]!;
+      const child = this.childrenWithTag(current, tagName.toLowerCase(), index + 1)[index];
+      if (!child) throw new Error(`Element index ${index} out of bounds for tag ${tagName}`);
+      current = child;
     }
 
     return current;
@@ -773,16 +764,20 @@ export class XCFI {
   }
 
   /**
-   * Element children of `parent` as XPointer sees them: cfi-inert nodes removed and
-   * cfi-skip wrappers spliced out (their own children hoisted in place, recursively).
+   * Matching children in XPointer order, stopping at the requested occurrence on lookup.
+   * Ignore cfi-inert subtrees and count children of cfi-skip wrappers in place.
    */
-  private effectiveChildren(parent: Element): Element[] {
+  private childrenWithTag(parent: Element, tag: string, limit = Infinity): Element[] {
     const result: Element[] = [];
-    for (const child of Array.from(parent.children)) {
+    for (let child = parent.firstElementChild; child; child = child.nextElementSibling) {
       if (XCFI.isCfiInert(child)) continue;
       if (this.anchor?.kind === 'mobi' && isFileposAnchor(child)) continue;
-      if (XCFI.isCfiSkip(child)) result.push(...this.effectiveChildren(child));
-      else result.push(child);
+      if (XCFI.isCfiSkip(child)) {
+        result.push(...this.childrenWithTag(child, tag, limit - result.length));
+      } else if (this.tagOf(child) === tag) {
+        result.push(child);
+      }
+      if (result.length === limit) break;
     }
     return result;
   }
@@ -812,17 +807,9 @@ export class XCFI {
       // (cfi-inert removed, cfi-skip hoisted) children of the nearest non-skip
       // ancestor, so a layout-only wrapper doesn't shift the index.
       const container = XCFI.skipTransparentParent(parent);
-      const siblings = this.effectiveChildren(container);
-      let siblingIndex = 0;
-      let totalSameTagSiblings = 0;
-      for (const sibling of siblings) {
-        if (this.tagOf(sibling) === tagName) {
-          if (sibling === current) {
-            siblingIndex = totalSameTagSiblings;
-          }
-          totalSameTagSiblings++;
-        }
-      }
+      const siblings = this.childrenWithTag(container, tagName);
+      let siblingIndex = Math.max(0, siblings.indexOf(current));
+      let totalSameTagSiblings = siblings.length;
       // A MOBI section's top-level elements are numbered across the book.
       if (this.anchor?.kind === 'mobi' && container === this.anchor.root) {
         siblingIndex += this.anchor.before.get(tagName) ?? 0;
@@ -980,11 +967,34 @@ export const getCFIFromXPointer = (
   doc?: Document,
   index?: number,
   bookDoc?: BookDoc,
-) => convertXPointer(xpointer, undefined, doc, index, bookDoc);
+) => convertXPointer(xpointer, undefined, bookDoc, { doc, index });
 
 /** CFI of a KOReader range (a highlight's pos0..pos1), read in its own section. */
 export const getCFIFromXPointerRange = (start: string, end: string, bookDoc?: BookDoc) =>
-  convertXPointer(start, end, undefined, undefined, bookDoc);
+  convertXPointer(start, end, bookDoc);
+
+// A sync reads many highlights in order. Keep only the last chapter parsed
+// by this push or pull, never a live document from the reader.
+export type ConversionSection = { doc?: Document; index?: number };
+
+export const loadSection = async (
+  book: BookDoc | undefined,
+  index: number,
+  section: ConversionSection,
+) => {
+  if (section.index === index && section.doc) return section.doc;
+  const doc = await book?.sections?.[index]?.createDocument();
+  if (doc) {
+    section.index = index;
+    section.doc = doc;
+  }
+  return doc;
+};
+
+export const createXPointerRangeConverter = (bookDoc?: BookDoc) => {
+  const section = {};
+  return (start: string, end: string) => convertXPointer(start, end, bookDoc, section);
+};
 
 /**
  * Newer crengine (137cba4, in KOReader nightlies) writes `[1]` on a step even when it has no
@@ -996,10 +1006,14 @@ const dropFirstStepIndexes = (xpointer: string) => xpointer.replace(/([\w-]+)\[1
 const convertXPointer = async (
   rawXPointer: string,
   rawEndXPointer: string | undefined,
-  doc?: Document,
-  index?: number,
   bookDoc?: BookDoc,
+  section: ConversionSection = {},
 ) => {
+  const load = async (index: number) => {
+    const doc = await loadSection(bookDoc, index, section);
+    if (!doc) throw new Error('Failed to load document for XPointer conversion.');
+    return doc;
+  };
   const xpointer = dropFirstStepIndexes(rawXPointer);
   const endXPointer = rawEndXPointer && dropFirstStepIndexes(rawEndXPointer);
   if (xpointer.startsWith('/FictionBook')) {
@@ -1013,9 +1027,7 @@ const convertXPointer = async (
         );
       }
     }
-    const sectionDoc =
-      index === fb2Index && doc ? doc : await bookDoc.sections?.[fb2Index]?.createDocument();
-    if (!sectionDoc) throw new Error('Failed to load document for XPointer conversion.');
+    const sectionDoc = await load(fb2Index);
     const anchor = await getFB2Anchor(sectionDoc, fb2Index, bookDoc);
     return new XCFI(sectionDoc, fb2Index, anchor).xPointerToCFI(xpointer, endXPointer);
   }
@@ -1030,9 +1042,7 @@ const convertXPointer = async (
         );
       }
     }
-    const sectionDoc =
-      index === mobiIndex && doc ? doc : await bookDoc.sections[mobiIndex]?.createDocument();
-    if (!sectionDoc) throw new Error('Failed to load document for XPointer conversion.');
+    const sectionDoc = await load(mobiIndex);
     const anchor = await getMobiAnchor(sectionDoc, mobiIndex, bookDoc);
     return new XCFI(sectionDoc, mobiIndex, anchor).xPointerToCFI(xpointer, endXPointer);
   }
@@ -1046,17 +1056,8 @@ const convertXPointer = async (
       );
     }
   }
-  let converter: XCFI;
-  if (index === xSpineIndex && doc) {
-    converter = new XCFI(doc, index);
-  } else {
-    const sectionDoc = await bookDoc?.sections?.[xSpineIndex]?.createDocument();
-    if (!sectionDoc) throw new Error('Failed to load document for XPointer conversion.');
-    converter = new XCFI(sectionDoc, xSpineIndex);
-  }
-
-  const cfi = converter.xPointerToCFI(xpointer, endXPointer);
-  return cfi;
+  const doc = await load(xSpineIndex);
+  return new XCFI(doc, xSpineIndex).xPointerToCFI(xpointer, endXPointer);
 };
 
 /** `format` picks the XPointer form: crengine reads FB2 and MOBI natively (see Anchor). */
@@ -1066,10 +1067,11 @@ export const getXPointerFromCFI = async (
   index?: number,
   bookDoc?: BookDoc,
   format?: BookFormat,
+  section: ConversionSection = {},
 ): Promise<XPointer> => {
   const xSpineIndex = XCFI.extractSpineIndex(cfi);
   const sectionDoc =
-    index === xSpineIndex && doc ? doc : await bookDoc?.sections?.[xSpineIndex]?.createDocument();
+    index === xSpineIndex && doc ? doc : await loadSection(bookDoc, xSpineIndex, section);
   if (!sectionDoc) throw new Error('Failed to load document for CFI conversion.');
 
   let anchor: Anchor | undefined;

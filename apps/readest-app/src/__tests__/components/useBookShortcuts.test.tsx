@@ -5,6 +5,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import useBookShortcuts from '@/app/reader/hooks/useBookShortcuts';
 import { eventDispatcher } from '@/utils/event';
 import { useBookDataStore } from '@/store/bookDataStore';
+import { useReaderStore } from '@/store/readerStore';
+
+// A store hook called with a selector, or without one for the whole state.
+const { storeHook } = vi.hoisted(() => ({
+  storeHook:
+    <T extends object>(state: () => T) =>
+    (select?: (s: T) => unknown) =>
+      select ? select(state()) : state(),
+}));
 
 const shortcutState = {
   actions: null as Record<
@@ -21,6 +30,7 @@ const mockView = {
   goToFraction: vi.fn(),
   renderer: {
     scrolled: false,
+    size: 600,
     setAttribute: vi.fn(),
   },
   history: {
@@ -73,28 +83,30 @@ const mockGetConfig = vi.fn(() => ({
 const mockSetConfig = vi.fn();
 const mockSetViewSettings = vi.fn();
 
-vi.mock('@/store/readerStore', () => ({
-  useReaderStore: Object.assign(
-    () => ({
+vi.mock('@/store/readerStore', async () => {
+  const { create } = await import('zustand');
+  return {
+    useReaderStore: create(() => ({
+      viewStates: {} as Record<string, unknown>,
       getView: () => mockView,
       getViewState: () => currentViewState,
       getViewSettings: (key: string) =>
         key === 'book-2' ? otherViewSettings : currentViewSettings,
       setViewSettings: (...args: unknown[]) => mockSetViewSettings(...args),
-      setHoveredBookKey: mockSetHoveredBookKey,
-    }),
-    { getState: () => ({ hoveredBookKey: '', setHoveredBookKey: mockSetHoveredBookKey }) },
-  ),
-}));
+      hoveredBookKey: '',
+      setHoveredBookKey: (...args: unknown[]) => mockSetHoveredBookKey(...args),
+    })),
+  };
+});
 
 vi.mock('@/store/sidebarStore', () => ({
   useSidebarStore: Object.assign(
-    () => ({
+    storeHook(() => ({
       toggleSideBar: mockToggleSideBar,
       setSideBarBookKey: mockSetSideBarBookKey,
       setSideBarVisible: mockSetSideBarVisible,
       setSearchBarVisible: mockSetSearchBarVisible,
-    }),
+    })),
     { getState: () => sideBarState },
   ),
 }));
@@ -103,11 +115,11 @@ const mockSetSettingsDialogOpen = vi.fn();
 const mockSetSettingsDialogBookKey = vi.fn();
 const globalViewSettings = { defaultFontSize: 16 };
 vi.mock('@/store/settingsStore', () => ({
-  useSettingsStore: () => ({
+  useSettingsStore: storeHook(() => ({
     settings: { globalViewSettings },
     setSettingsDialogOpen: mockSetSettingsDialogOpen,
     setSettingsDialogBookKey: mockSetSettingsDialogBookKey,
-  }),
+  })),
 }));
 
 const mockSaveViewSettings = vi.fn();
@@ -136,9 +148,7 @@ vi.mock('@/store/bookDataStore', async () => {
 });
 
 vi.mock('@/store/notebookStore', () => ({
-  useNotebookStore: () => ({
-    toggleNotebook: vi.fn(),
-  }),
+  useNotebookStore: storeHook(() => ({ toggleNotebook: vi.fn() })),
 }));
 
 vi.mock('@/store/themeStore', () => ({
@@ -202,6 +212,7 @@ describe('useBookShortcuts', () => {
     shortcutState.actions = null;
     currentViewSettings.readingRulerEnabled = true;
     currentViewSettings.scrolled = false;
+    mockView.renderer.scrolled = false;
     currentViewSettings.writingMode = 'horizontal-tb';
     currentViewSettings.vertical = false;
     currentViewSettings.rtl = false;
@@ -269,12 +280,13 @@ describe('useBookShortcuts', () => {
   });
 
   it('falls back to normal page navigation when the ruler is disabled', () => {
+    vi.spyOn(eventDispatcher, 'dispatchSync').mockReturnValue(false);
     currentViewSettings.readingRulerEnabled = false;
 
     render(<Harness />);
     shortcutState.actions?.['onGoNext']?.();
 
-    expect(mockView.next).toHaveBeenCalledWith(72);
+    expect(mockView.next).toHaveBeenCalledWith(72, { discrete: true });
   });
 
   it('falls back to normal page navigation when the ruler cannot move further', () => {
@@ -283,7 +295,46 @@ describe('useBookShortcuts', () => {
     render(<Harness />);
     shortcutState.actions?.['onGoNext']?.();
 
-    expect(mockView.next).toHaveBeenCalledWith(72);
+    expect(mockView.next).toHaveBeenCalledWith(72, { discrete: true });
+  });
+
+  it.each([
+    ['onGoNext', true, false],
+    ['onGoPrev', false, false],
+    ['onGoRight', true, false],
+    ['onGoLeft', false, false],
+    ['onGoNext', true, true],
+    ['onGoPrev', false, true],
+  ])('leaves a turn that something else takes to it: %s (#9242)', (action, forward, scrolled) => {
+    currentViewSettings.readingRulerEnabled = false;
+    currentViewSettings.scrolled = scrolled;
+    mockView.renderer.scrolled = scrolled;
+    const dispatchSpy = vi
+      .spyOn(eventDispatcher, 'dispatchSync')
+      .mockImplementation((event) => event === 'reader-turn');
+
+    render(<Harness />);
+    shortcutState.actions?.[action]?.();
+
+    // Asked twice, one key would bring up the next book and open it.
+    const asked = dispatchSpy.mock.calls.filter(([event]) => event === 'reader-turn');
+    expect(asked).toEqual([['reader-turn', { view: mockView, forward }]]);
+    expect(mockView.next).not.toHaveBeenCalled();
+    expect(mockView.prev).not.toHaveBeenCalled();
+  });
+
+  it('turns a whole screen in Scrolled Mode on Page Down and Page Up', () => {
+    vi.spyOn(eventDispatcher, 'dispatchSync').mockReturnValue(false);
+    currentViewSettings.readingRulerEnabled = false;
+    currentViewSettings.scrolled = true;
+    mockView.renderer.scrolled = true;
+
+    render(<Harness />);
+    shortcutState.actions?.['onGoNext']?.();
+    shortcutState.actions?.['onGoPrev']?.();
+
+    expect(mockView.next).toHaveBeenCalledWith(600, { discrete: true });
+    expect(mockView.prev).toHaveBeenCalledWith(600, { discrete: true });
   });
 
   it('jumps to the start of the book on Home, ignoring the reading ruler (#5660)', () => {
@@ -728,6 +779,23 @@ describe('useBookShortcuts subscriptions', () => {
     );
     onRender.mockClear();
     act(() => useBookDataStore.setState({ booksData: {} }));
+    expect(onRender).not.toHaveBeenCalled();
+  });
+
+  // ...and an opening book updates its view state many times
+  it('a view state change does not re-render the component using it', () => {
+    const onRender = vi.fn();
+    render(
+      <Profiler id='shortcuts' onRender={onRender}>
+        <Harness />
+      </Profiler>,
+    );
+    onRender.mockClear();
+    // The mocked store keeps only what the hook reads; this view state is just something new.
+    const viewStates = { 'book-1': { loading: false } } as unknown as ReturnType<
+      typeof useReaderStore.getState
+    >['viewStates'];
+    act(() => useReaderStore.setState({ viewStates }));
     expect(onRender).not.toHaveBeenCalled();
   });
 });

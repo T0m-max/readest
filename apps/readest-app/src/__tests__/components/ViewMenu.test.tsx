@@ -33,11 +33,13 @@ const currentViewSettings = {
   paragraphMode: { enabled: false },
   zoomLevel: 100,
   contrast: 100,
+  lastContrast: undefined as number | undefined,
   zoomMode: 'fit-page',
   spreadMode: 'auto',
   keepCoverSpread: true,
   invertImgColorInDark: false,
   applyThemeToPDF: false,
+  trimPDFMargins: false,
   vertical: false,
   writingMode: 'auto',
 };
@@ -338,6 +340,7 @@ describe('ViewMenu layout', () => {
     render(<ViewMenu bookKey='book-1' />);
     expect(screen.getByText('Paragraph Mode')).toBeTruthy();
     expect(screen.getByText('Speed Reading Mode')).toBeTruthy();
+    expect(screen.queryByText('Trim White Margins')).toBeNull();
   });
 
   it.each([
@@ -352,19 +355,89 @@ describe('ViewMenu layout', () => {
     expect(separateCoverButton?.disabled).toBe(true);
   });
 
-  it('groups the image colour toggles after Auto Scroll and Webtoon Mode on its own above sync', () => {
+  it('groups PDF margin trimming with the reading modes above sync', () => {
     render(<ViewMenu bookKey='book-1' />);
     const seq = menuSequence();
     const autoScroll = seq.indexOf('Auto Scroll');
-    expect(seq.slice(autoScroll, autoScroll + 6)).toEqual([
+    expect(seq.slice(autoScroll, autoScroll + 9)).toEqual([
       'Auto Scroll',
       'Apply Theme Colors',
       'hr',
+      'Split Wide Pages',
       'Webtoon Mode',
+      'Trim White Margins',
       'Speed Reading Mode',
       'hr',
+      'Sign in to Sync',
     ]);
-    expect(seq[autoScroll + 6]).toBe('Sign in to Sync');
+  });
+});
+
+describe('ViewMenu Trim White Margins (#4021)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockBookData.isFixedLayout = true;
+    mockBookData.bookDoc.rendition = { layout: 'pre-paginated' };
+  });
+
+  afterEach(() => {
+    cleanup();
+    mockBookData.book.format = 'PDF';
+  });
+
+  // Each format keeps its own setting: comics have one from before PDFs did.
+  it.each([
+    ['PDF', 'trimPDFMargins'],
+    ['CBZ', 'trimComicMargins'],
+  ])('turns it on for a %s', (format, key) => {
+    mockBookData.book.format = format;
+    render(<ViewMenu bookKey='book-1' />);
+    fireEvent.click(screen.getByText('Trim White Margins'));
+    expect(mockSaveViewSettings).toHaveBeenCalledWith({}, 'book-1', key, true, true, false);
+  });
+});
+
+describe('ViewMenu Split Wide Pages (#9233)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockBookData.isFixedLayout = true;
+    mockBookData.bookDoc.rendition = { layout: 'pre-paginated' };
+    mockBookData.book.format = 'CBZ';
+  });
+
+  afterEach(() => {
+    cleanup();
+    mockBookData.book.format = 'PDF';
+    currentViewSettings.scrolled = false;
+  });
+
+  it.each([
+    ['CBZ', true, false],
+    ['CBZ', false, true],
+    ['PDF', true, true],
+    ['PDF', false, false],
+  ])('switches it for a %s (%s, scrolled: %s)', (format, split, scrolled) => {
+    mockBookData.book.format = format;
+    currentViewSettings.scrolled = scrolled;
+    Object.assign(currentViewSettings, { splitWidePages: !split });
+    render(<ViewMenu bookKey='book-1' />);
+    fireEvent.click(screen.getByText('Split Wide Pages'));
+    expect(mockSaveViewSettings).toHaveBeenCalledWith(
+      {},
+      'book-1',
+      'splitWidePages',
+      split,
+      true,
+      false,
+    );
+  });
+
+  it('is left out in horizontal scrolling', () => {
+    currentViewSettings.scrolled = true;
+    Object.assign(currentViewSettings, { scrolledDirection: 'horizontal' });
+    render(<ViewMenu bookKey='book-1' />);
+    expect(screen.queryByText('Split Wide Pages')).toBeNull();
+    Object.assign(currentViewSettings, { scrolledDirection: 'vertical' });
   });
 });
 
@@ -434,6 +507,105 @@ describe('ViewMenu zoom after a resize', () => {
   });
 });
 
+describe('ViewMenu Fit Height (#9246)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockBookData.isFixedLayout = true;
+    mockBookData.bookDoc.rendition = { layout: 'pre-paginated' };
+  });
+
+  afterEach(() => {
+    cleanup();
+    currentViewSettings.zoomMode = 'fit-page';
+    currentViewSettings.scrolled = false;
+  });
+
+  it('fits the page to the height and keeps the choice with the book', () => {
+    render(<ViewMenu bookKey='book-1' />);
+    fireEvent.click(screen.getByTitle('Fit Height'));
+    expect(mockView.renderer.setAttribute).toHaveBeenCalledWith('zoom', 'fit-height');
+    expect(mockSaveViewSettings).toHaveBeenCalledWith(
+      expect.anything(),
+      'book-1',
+      'zoomMode',
+      'fit-height',
+      true,
+      false,
+    );
+  });
+
+  it('is left out while scrolling, where a page is never fitted to the height', () => {
+    currentViewSettings.scrolled = true;
+    render(<ViewMenu bookKey='book-1' />);
+    expect(screen.queryByTitle('Fit Height')).toBeNull();
+  });
+});
+
+describe('ViewMenu contrast comparison (#9248)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockBookData.isFixedLayout = true;
+    mockBookData.bookDoc.rendition = { layout: 'pre-paginated' };
+    currentViewSettings.contrast = 150;
+    mockSaveViewSettings.mockImplementation(async (_env, _bookKey, key, value) => {
+      Object.assign(currentViewSettings, { [key]: value });
+    });
+  });
+
+  afterEach(() => {
+    cleanup();
+    mockSaveViewSettings.mockReset().mockResolvedValue(undefined);
+    currentViewSettings.contrast = 100;
+    currentViewSettings.lastContrast = undefined;
+  });
+
+  const contrastButton = () =>
+    screen.getByRole('button', { name: /^\d+%$/, description: /Contrast/ });
+
+  it('switches between 100% and the last contrast', () => {
+    render(<ViewMenu bookKey='book-1' />);
+
+    fireEvent.click(contrastButton());
+    expect(contrastButton().textContent).toBe('100%');
+    expect(currentViewSettings.contrast).toBe(100);
+    expect(contrastButton().title).toBe('Contrast 150%');
+
+    fireEvent.click(contrastButton());
+    expect(contrastButton().textContent).toBe('150%');
+    expect(currentViewSettings.contrast).toBe(150);
+    expect(contrastButton().title).toBe('Reset Contrast');
+  });
+
+  it('brings the last contrast back after the menu was closed', () => {
+    render(<ViewMenu bookKey='book-1' />);
+    fireEvent.click(contrastButton());
+    cleanup();
+
+    render(<ViewMenu bookKey='book-1' />);
+    fireEvent.click(contrastButton());
+    expect(currentViewSettings.contrast).toBe(150);
+  });
+
+  it('steps from the contrast the page shows', () => {
+    render(<ViewMenu bookKey='book-1' />);
+    fireEvent.click(contrastButton());
+
+    fireEvent.click(screen.getByTitle('Increase Contrast'));
+    expect(contrastButton().textContent).toBe('110%');
+    expect(currentViewSettings.contrast).toBe(110);
+  });
+
+  it('stays at 100% when the contrast was never changed', () => {
+    currentViewSettings.contrast = 100;
+    render(<ViewMenu bookKey='book-1' />);
+    fireEvent.click(contrastButton());
+
+    expect(contrastButton().textContent).toBe('100%');
+    expect(contrastButton().title).toBe('Reset Contrast');
+    expect(mockSaveViewSettings).not.toHaveBeenCalled();
+  });
+});
+
 describe('ViewMenu contrast control translation', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -460,5 +632,56 @@ describe('ViewMenu contrast control translation', () => {
     render(<ViewMenu bookKey='book-1' />);
 
     expect(screen.getByTitle('コントラスト')).toBeTruthy();
+  });
+});
+
+describe('ViewMenu fit in vertical scrolling (#9247)', () => {
+  const button = (title: string) => screen.getByTitle(title);
+  const isShown = (title: string) => button(title).className.split(' ').includes('bg-base-300/75');
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockBookData.isFixedLayout = true;
+    mockBookData.bookDoc.rendition = { layout: 'pre-paginated' };
+    Object.assign(currentViewSettings, { scrolled: true, scrolledZoomMode: 'fit-width' });
+  });
+
+  afterEach(() => {
+    cleanup();
+    Object.assign(currentViewSettings, {
+      scrolled: false,
+      scrolledDirection: 'vertical',
+      webtoonMode: false,
+      zoomMode: 'fit-page',
+      scrolledZoomMode: undefined,
+    });
+  });
+
+  it('shows and saves a fit of its own, and leaves the one of paged reading', () => {
+    render(<ViewMenu bookKey='book-1' />);
+    expect(isShown('Fit Width')).toBe(true);
+    expect(isShown('Fit Page')).toBe(false);
+
+    fireEvent.click(button('Fit Page'));
+
+    expect(isShown('Fit Page')).toBe(true);
+    expect(mockView.renderer.setAttribute).toHaveBeenCalledWith('scroll-zoom', 'fit-page');
+    expect(mockSaveViewSettings.mock.calls).toEqual([
+      [{}, 'book-1', 'scrolledZoomMode', 'fit-page', true, false],
+    ]);
+  });
+
+  it.each([
+    ['paged reading', { scrolled: false }],
+    ['horizontal scrolling', { scrolledDirection: 'horizontal' }],
+    ['Webtoon Mode', { webtoonMode: true }],
+  ])('shows and saves the fit of paged reading in %s', (_name, settings) => {
+    Object.assign(currentViewSettings, settings);
+    render(<ViewMenu bookKey='book-1' />);
+    expect(isShown('Fit Page')).toBe(true);
+
+    fireEvent.click(button('Fit Width'));
+
+    expect(mockSaveViewSettings.mock.calls.map((call) => call[2])).toEqual(['zoomMode']);
   });
 });

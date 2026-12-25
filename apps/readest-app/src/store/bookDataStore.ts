@@ -1,10 +1,13 @@
 import { create } from 'zustand';
 import { useShallow } from 'zustand/react/shallow';
+import { emit, listen } from '@tauri-apps/api/event';
+import { getCurrentWindow } from '@tauri-apps/api/window';
 import { SystemSettings } from '@/types/settings';
 import { AppService } from '@/types/system';
 import { Book, BookConfig, BookFormat, BookNote } from '@/types/book';
-import { EnvConfigType } from '@/services/environment';
+import { EnvConfigType, isTauriAppPlatform } from '@/services/environment';
 import { BookDoc } from '@/libs/document';
+import { recordPurge } from '@/services/deletedDownload';
 import { useLibraryStore } from './libraryStore';
 
 // Throttle library.json writes triggered by per-book saveConfig.
@@ -42,18 +45,19 @@ let readSinceLibrarySave = new Set<string>();
 // The tombstones of those. Purging clears the progress of the row and removes
 // the config; any other delete keeps the config for when the book comes back.
 const deletedWhileReading = new Map<string, Book>();
+const letGoOfDeletedBook = (tombstone: Book) => {
+  const { library, setLibrary } = useLibraryStore.getState();
+  setLibrary(library.filter((book) => book.hash !== tombstone.hash));
+  // A purge stays one: a save that read the disk before it found only a delete.
+  const purged = deletedWhileReading.get(tombstone.hash);
+  if (purged?.progress === null && (tombstone.deletedAt ?? 0) <= purged.deletedAt!) return;
+  deletedWhileReading.set(tombstone.hash, tombstone);
+};
 const saveLibraryAfterReading = (appService: LibrarySaver) => {
   const hashes = readSinceLibrarySave;
   readSinceLibrarySave = new Set();
   return appService.saveLibraryBooks(useLibraryStore.getState().library, {
-    reading: {
-      hashes,
-      onDeleted: (tombstone) => {
-        const { library, setLibrary } = useLibraryStore.getState();
-        setLibrary(library.filter((book) => book.hash !== tombstone.hash));
-        deletedWhileReading.set(tombstone.hash, tombstone);
-      },
-    },
+    reading: { hashes, onDeleted: letGoOfDeletedBook },
   });
 };
 const scheduleLibrarySave = (appService: LibrarySaver) => {
@@ -84,6 +88,8 @@ export interface BookData {
   bookDoc: BookDoc | null;
   /* Format the document parsed as; differs from book.format for streamed stubs */
   docFormat?: BookFormat;
+  /* The file an EPUB opened from, for what its opens keep (AppService.getBookFileStamp) */
+  fileStamp?: string | null;
   isFixedLayout: boolean;
 }
 
@@ -280,3 +286,26 @@ export const useBookConfig = (
       return rest;
     }),
   );
+
+const BOOK_PURGED_EVENT = 'book-purged';
+
+/**
+ * Tells the other windows that a book's folder is gone. One that has the book
+ * open would save the reading back into it, or fail to and never close. Any of
+ * them would save its row back after Delete All Books empties the library.
+ */
+export const broadcastBookPurge = (bookHash: string) =>
+  emit(BOOK_PURGED_EVENT, { bookHash, sourceLabel: getCurrentWindow().label });
+
+// The Tauri static export also loads this module in Node, where there is no window.
+if (isTauriAppPlatform() && typeof window !== 'undefined') {
+  listen<{ bookHash: string; sourceLabel: string }>(BOOK_PURGED_EVENT, ({ payload }) => {
+    const { bookHash, sourceLabel } = payload;
+    // The window that purged the book still has its tombstone to save.
+    if (sourceLabel === getCurrentWindow().label) return;
+    recordPurge(bookHash);
+    const { getBookByHash } = useLibraryStore.getState();
+    const book = getBookByHash(bookHash) ?? deletedWhileReading.get(bookHash);
+    if (book) letGoOfDeletedBook({ ...book, progress: null, deletedAt: Date.now() });
+  }).catch((err) => console.warn('Failed to listen for purged books', err));
+}

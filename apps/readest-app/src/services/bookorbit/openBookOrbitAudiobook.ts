@@ -12,11 +12,13 @@
 // media element cannot be given BookOrbit's own URL at all
 // (`Cross-Origin-Resource-Policy: same-origin`), so on the web BlobAudioClock
 // fetches one whole track at a time through the client and releases the
-// previous one. See ./mediaProxy.
+// previous one. See ./mediaProxy. On Linux an M4B needs the native player, which
+// plays files only: each track is downloaded first (#9490).
 import { BlobAudioClock, HtmlAudioClock } from '@/services/audiobook/AudiobookClock';
 import { AudiobookController } from '@/services/audiobook/AudiobookController';
 import type { AudiobookSource } from '@/services/audiobook/AudiobookController';
 import { NativeAudiobookClock } from '@/services/audiobook/NativeAudiobookClock';
+import { downloadTrack, needsNativePlayer } from '@/services/audiobook/trackDownload';
 import { ttsSessionManager } from '@/services/tts/TTSSessionManager';
 import type { TTSMediaBridgeMeta } from '@/services/tts/ttsMediaBridge';
 import { useLibraryStore } from '@/store/libraryStore';
@@ -95,8 +97,11 @@ const resolveStartAt = (serverPositionSec: number, book: Book, duration: number)
 export const openBookOrbitAudiobookSession = async (input: {
   appService: AppService;
   book: Book;
+  // False once the listener has left this book's player: the open then drops
+  // out instead of claiming the session (#9199).
+  isCurrent?: () => boolean;
 }): Promise<BookOrbitAudiobookSession | null> => {
-  const { appService, book } = input;
+  const { appService, book, isCurrent = () => true } = input;
   const bookId = parseBookOrbitAudioFilePath(book.filePath);
   if (bookId === null) return null;
 
@@ -178,7 +183,12 @@ export const openBookOrbitAudiobookSession = async (input: {
   };
 
   const mimeByUrl = new Map(tracks.map((track) => [track.contentUrl, track.mimeType]));
-  const streamUrl = await openBookOrbitMediaProxy(client);
+  // One clock plays the whole book, and the native player on Linux decodes MP3,
+  // FLAC and OGG as well.
+  const linuxNative = tracks.some(needsNativePlayer);
+  const streamUrl = linuxNative ? null : await openBookOrbitMediaProxy(client);
+  // The listener left while the server answered (#9199).
+  if (!isCurrent()) return null;
   recordDuration(appService, book.hash, totalDuration);
   const saveProgress = makeProgressSaver(appService, book.hash, totalDuration);
 
@@ -189,26 +199,39 @@ export const openBookOrbitAudiobookSession = async (input: {
     tracks,
     chapters,
     // A streamable loopback URL where the proxy is available; otherwise the
-    // content path, which the blob loader below fetches.
+    // content path, which the loaders below fetch.
     resolveUrl: (contentPath: string) => streamUrl?.(contentPath) ?? contentPath,
     startAt: resolveStartAt(serverPositionSec, book, totalDuration),
   };
 
   // iOS plays in the app-process AVPlayer, as Audiobookshelf does there: a
   // WebKit element cannot own the app's non-mixable audio session.
-  const clock = !streamUrl
-    ? new BlobAudioClock(async (contentPath) => {
-        const res = await client.fetchAsset(contentPath);
-        if (!res.ok) throw new Error(`BookOrbit asset fetch failed: ${res.status}`);
-        return new Blob([await res.arrayBuffer()], {
-          type: mimeByUrl.get(contentPath) ?? 'audio/mpeg',
-        });
+  const clock = linuxNative
+    ? new NativeAudiobookClock({
+        getFile: (contentPath, signal) =>
+          downloadTrack({
+            appService,
+            url: `${client.serverUrl}${contentPath}`,
+            duration: tracks.find((track) => track.contentUrl === contentPath)?.duration ?? 0,
+            download: (path, onProgress, signal) =>
+              client.downloadAsset(contentPath, path, onProgress, signal),
+            onPercent: (percent) => controller.setDownloadPercent(percent),
+            signal,
+          }),
       })
-    : appService.isIOSApp
-      ? new NativeAudiobookClock({ queuesNext: true })
-      : new HtmlAudioClock();
+    : !streamUrl
+      ? new BlobAudioClock(async (contentPath, signal) => {
+          const res = await client.fetchAsset(contentPath, undefined, signal);
+          if (!res.ok) throw new Error(`BookOrbit asset fetch failed: ${res.status}`);
+          return new Blob([await res.arrayBuffer()], {
+            type: mimeByUrl.get(contentPath) ?? 'audio/mpeg',
+          });
+        })
+      : appService.isIOSApp
+        ? new NativeAudiobookClock({ queuesNext: true })
+        : new HtmlAudioClock();
 
-  const controller = new AudiobookController(source, clock, {
+  const controller: AudiobookController = new AudiobookController(source, clock, {
     onTick: (position) => {
       saveProgress(position, false);
       void pushPosition(position);

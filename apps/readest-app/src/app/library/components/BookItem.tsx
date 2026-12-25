@@ -21,7 +21,7 @@ import { isReadestCloudStorageActive } from '@/services/sync/cloudSyncProvider';
 import { isFeedBook } from '@/services/rss/feedBookUrl';
 import { isBookOrbitSyncedBook } from '@/services/bookorbit/librarySync';
 import { isAbsEbook, isAudiobook } from '@/utils/audiobook';
-import { formatAuthors, formatDescription, formatSeries } from '@/utils/book';
+import { formatAuthors, formatDescription, formatSeries, printedNumber } from '@/utils/book';
 import { splitDuration } from '@/utils/time';
 import { INDETERMINATE_PROGRESS } from '@/utils/transfer';
 import { getBookTags, showsReadingProgress } from '../utils/libraryUtils';
@@ -38,13 +38,15 @@ interface BookItemProps {
   coverOnly?: boolean;
   isSelectMode: boolean;
   bookSelected: boolean;
+  /** Tapped and on its way to the reader (e-ink mode only, see useBookTap). */
+  opening?: boolean;
   transferProgress: number | null;
   handleBookUpload: (book: Book) => void;
   handleBookDownload: (book: Book, options?: { redownload?: boolean; queued?: boolean }) => void;
   showBookDetailsModal: (book: Book) => void;
   showTimeRemaining: boolean;
   /** Badged on the cover inside a series group, where the breadcrumb names the series. */
-  seriesIndex?: number;
+  seriesIndex?: number | string;
   /** Shown under the title when the shelf shows page counts. */
   pageCount?: number;
 }
@@ -58,6 +60,7 @@ const BookItem: React.FC<BookItemProps> = ({
   coverOnly = false,
   isSelectMode,
   bookSelected,
+  opening = false,
   transferProgress,
   handleBookUpload,
   handleBookDownload,
@@ -94,7 +97,11 @@ const BookItem: React.FC<BookItemProps> = ({
   const fitInCell = mode === 'grid' && coverFit === 'fit' && !masonry;
   const bookitemMainStyle = fitCoverInGrid ? { aspectRatio: coverAspect! } : undefined;
 
-  const seriesText = formatSeries(book.metadata?.series, book.metadata?.seriesIndex);
+  const seriesText = formatSeries(
+    book.metadata?.series,
+    book.metadata?.seriesIndex,
+    printedNumber(book),
+  );
   // Synced rows may carry untrimmed or duplicate tags; show each tag once.
   const tags = getBookTags(book);
 
@@ -119,6 +126,22 @@ const BookItem: React.FC<BookItemProps> = ({
       ? !book.downloadedAt
       : (!book.uploadedAt && isReadestCloudStorageActive(settings)) ||
         (!!book.uploadedAt && !book.downloadedAt));
+
+  const handleCloudAction = () => {
+    if (isBookOrbitSyncedBook(book)) {
+      if (!book.downloadedAt) handleBookDownload(book, { queued: false });
+      return;
+    }
+    if (!user) {
+      navigateToLogin(router);
+      return;
+    }
+    if (!book.uploadedAt) {
+      handleBookUpload(book);
+    } else if (!book.downloadedAt) {
+      handleBookDownload(book, { queued: true });
+    }
+  };
 
   // ABS books track progress in seconds, not pages, so the row shows a
   // duration/remaining-time label instead of ReadingProgress's page percent:
@@ -183,7 +206,12 @@ const BookItem: React.FC<BookItemProps> = ({
             book={book}
             coverFit={coverFit}
             showSpine={showSpine}
-            imageClassName={clsx('shadow-md', showSpine ? 'rounded-none' : 'rounded-sm')}
+            imageClassName={clsx(
+              'shadow-md',
+              showSpine ? 'rounded-none' : 'rounded-sm',
+              // Its box has its shape: a small cover grows to fill it.
+              fitCoverInGrid && 'min-h-full',
+            )}
             onAspectRatioChange={setCoverAspect}
           />
           {isTransferring && (
@@ -214,27 +242,33 @@ const BookItem: React.FC<BookItemProps> = ({
           {mode === 'grid' &&
             !coverOnly &&
             !isSelectMode &&
+            !opening &&
             hasCloudAction &&
             !isAbsEbook(book) && (
               // On a phone the grid shows the cloud state as a badge on the cover
-              // instead of a button under the title. Upload and Download stay in
-              // Book Details and the select bar. An Audiobookshelf ebook streams
-              // from its server, so it is never only on this device.
-              <span
-                role='img'
-                aria-label={isCloudOnly ? _('Only in the cloud') : _('Only on this device')}
+              // instead of a button under the title. The button around it is the
+              // 44px target: it sits inside the cover, whose clip would cut a
+              // touch-target grown from the badge, and leaves half of a narrow
+              // cover to open the book. An Audiobookshelf ebook streams from its
+              // server, so it is never only on this device.
+              <button
+                aria-label={isCloudOnly ? _('Download Book') : _('Upload Book')}
                 title={isCloudOnly ? _('Only in the cloud') : _('Only on this device')}
-                className='book-cloud-badge eink-bordered bg-base-100/90 text-base-content absolute bottom-1 end-1 flex size-5 items-center justify-center rounded-full shadow-sm sm:hidden'
+                className='absolute bottom-0 end-0 flex size-11 max-w-1/2 items-end justify-end p-1 sm:hidden'
+                onPointerDown={(e) => e.stopPropagation()}
+                onClick={handleCloudAction}
               >
-                {isCloudOnly ? (
-                  <LiaCloudDownloadAltSolid className='size-3.5' />
-                ) : (
-                  <LiaCloudUploadAltSolid className='size-3.5' />
-                )}
-              </span>
+                <span className='book-cloud-badge eink-bordered bg-base-100/90 text-base-content flex size-5 shrink-0 items-center justify-center rounded-full shadow-sm'>
+                  {isCloudOnly ? (
+                    <LiaCloudDownloadAltSolid className='size-3.5' />
+                  ) : (
+                    <LiaCloudUploadAltSolid className='size-3.5' />
+                  )}
+                </span>
+              </button>
             )}
           {seriesIndex !== undefined && (
-            <span className='eink-bordered bg-base-100/90 text-base-content absolute end-1 top-1 rounded-sm px-1 text-[10px] font-semibold leading-4 shadow-sm'>
+            <span className='eink-bordered bg-base-100/90 text-base-content absolute end-1 top-1 max-w-[90%] truncate rounded-sm px-1 text-[10px] font-semibold leading-4 shadow-sm'>
               #{seriesIndex}
             </span>
           )}
@@ -249,6 +283,11 @@ const BookItem: React.FC<BookItemProps> = ({
                 <MdCheckCircleOutline className='fill-gray-300 drop-shadow-xs' />
               )}
             </div>
+          )}
+          {opening && (
+            <span className='eink-inverted absolute inset-x-0 bottom-0 truncate px-0.5 text-center text-xs font-semibold leading-5'>
+              {_('Opening')}
+            </span>
           )}
         </div>
       </div>
@@ -412,21 +451,7 @@ const BookItem: React.FC<BookItemProps> = ({
                     mode === 'grid' && 'max-sm:hidden',
                   )}
                   onPointerDown={(e) => e.stopPropagation()}
-                  onClick={() => {
-                    if (isBookOrbitSyncedBook(book)) {
-                      if (!book.downloadedAt) handleBookDownload(book, { queued: false });
-                      return;
-                    }
-                    if (!user) {
-                      navigateToLogin(router);
-                      return;
-                    }
-                    if (!book.uploadedAt) {
-                      handleBookUpload(book);
-                    } else if (!book.downloadedAt) {
-                      handleBookDownload(book, { queued: true });
-                    }
-                  }}
+                  onClick={handleCloudAction}
                 >
                   {isCloudOnly ? (
                     <LiaCloudDownloadAltSolid size={iconSize15} />
