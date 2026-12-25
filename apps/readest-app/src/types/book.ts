@@ -1,5 +1,5 @@
 import type { TTSPacks } from '@/utils/ttsPacks';
-import type { InkStroke } from '@/services/handwriting/model';
+import type { InkMeta, InkStroke } from '@/services/handwriting/model';
 import { BookMetadata } from '@/libs/document';
 import { TTSHighlightOptions } from '@/services/tts/types';
 import { TTSHighlightGranularity } from '@/services/tts/types';
@@ -27,7 +27,9 @@ export type BookFormat =
   // Streaming audiobook from an OPDS catalog; filePath is opdsaudio://<encoded entry> (#6224)
   | 'OPDSAUDIO'
   // Streaming audiobook from BookOrbit's audiobook API; filePath is bookorbit://<bookId> (#6224)
-  | 'BOOKORBIT';
+  | 'BOOKORBIT'
+  // An audiobook imported from an M4B file and stored on the device (#9153)
+  | 'M4B';
 // A `form` note is the answer in one of the book's own form fields (see
 // app/reader/utils/formFields); it is listed nowhere.
 export type BookNoteType = 'bookmark' | 'annotation' | 'excerpt' | 'notebook' | 'ink' | 'form';
@@ -101,6 +103,12 @@ export interface ImportBookOptions {
   inPlace?: boolean;
   /** Pre-built lookup index for O(1) dedup during batch imports. */
   lookupIndex?: BookLookupIndex;
+  /**
+   * Collects the rows the import deletes: the old copy a newer file replaced
+   * and merged duplicates. Save them with the returned book, as the store can
+   * hold other rows than `books` by the time the import is done.
+   */
+  retired?: Book[];
 }
 
 export interface Book {
@@ -236,6 +244,8 @@ export interface BookNote {
    * services/handwriting.
    */
   ink?: InkStroke[];
+  /** What an `ink` note keeps to merge with other devices' strokes. */
+  inkMeta?: InkMeta;
   /**
    * Where a CrossPoint reader anchors this highlight, the way `xpointer0` is
    * KOReader's. Set on a clipping a reader synced, or by a Readest app for a
@@ -291,6 +301,9 @@ export interface BookLayout {
   scrolled: boolean;
   scrolledDirection: 'vertical' | 'horizontal';
   webtoonMode: boolean;
+  trimComicMargins: boolean;
+  /* Comics only: show a wide page one half at a time (#9233). */
+  splitWidePages: boolean;
   /* Fixed-layout only: freeze the horizontal pan offset of a zoomed page so it
      can't drift sideways out of alignment while scrolling (#5976). */
   lockHorizontalPan: boolean;
@@ -358,13 +371,18 @@ export interface BookStyle {
   useBookLayout: boolean;
 
   // fixed-layout specific
-  zoomMode: 'fit-page' | 'fit-width' | 'original-size' | 'custom';
+  zoomMode: 'fit-page' | 'fit-width' | 'fit-height' | 'original-size' | 'custom';
+  // The fit in vertical scrolling, which `zoomMode` never applied to (#9247).
+  scrolledZoomMode: 'fit-page' | 'fit-width';
   spreadMode: 'auto' | 'none';
   keepCoverSpread: boolean;
   invertImgColorInDark: boolean;
   transparentImageBackground: boolean;
   applyThemeToPDF: boolean;
+  trimPDFMargins: boolean;
   contrast: number;
+  // What tapping the contrast at 100% goes back to (#9248).
+  lastContrast?: number;
 }
 
 export interface BookFont {
@@ -797,6 +815,12 @@ export interface BookConfig {
    * Device-local like panX.
    */
   zoomBox?: { width: number; height: number };
+  /**
+   * When the reader turned to the page at `location`, for telling which device
+   * read last; see getPositionTime. Tied to its page, so a position that comes
+   * from elsewhere without it can't take over an old time. Device-local.
+   */
+  positionTime?: { location: string; at: number };
 
   lastSyncedAtConfig?: number;
   lastSyncedAtNotes?: number;

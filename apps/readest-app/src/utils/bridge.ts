@@ -48,7 +48,11 @@ export interface InstallPackageResponse {
 
 export interface SetSystemUIVisibilityRequest {
   visible: boolean;
+  /** Android: show the navigation buttons, on a device that navigates with them. */
+  navigationBarVisible: boolean;
   darkMode: boolean;
+  /** Android: the theme the next launch opens in, 'auto' for the system's. */
+  launchTheme?: 'auto' | 'light' | 'dark';
 }
 
 export interface SetSystemUIVisibilityResponse {
@@ -95,6 +99,8 @@ export interface GetSafeAreaInsetsResponse {
   statusBarHidden?: boolean;
   /** iPhone Duo: hinge status and folding region (window points). */
   fold?: DuoFoldState;
+  /** Android: the edges its navigation buttons cover while shown; absent with gestures. */
+  navigationBar?: { right: number; bottom: number; left: number };
   error?: string;
 }
 
@@ -778,6 +784,8 @@ export async function icloudEnsureDownloaded(
 export interface QueryPenCapabilitiesResponse {
   isBoox: boolean;
   rawDrawing: boolean;
+  /** The app can paint the pen's live stroke over the page (Android). */
+  nativeInk: boolean;
 }
 
 export async function queryPenCapabilities(): Promise<QueryPenCapabilitiesResponse> {

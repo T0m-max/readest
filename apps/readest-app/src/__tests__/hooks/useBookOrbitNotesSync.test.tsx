@@ -181,6 +181,24 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+describe('useBookOrbitNotesSync resolvePosition', () => {
+  test('parses a chapter once for the highlights one pass pulls from it', async () => {
+    const parse = vi.spyOn(bookData.bookDoc.sections[0]!, 'createDocument');
+    const { resolvePosition } = await passDeps();
+    const at = (start: number, end: number) =>
+      resolvePosition(
+        `/body/DocFragment[1]/body/p/text().${start}`,
+        `/body/DocFragment[1]/body/p/text().${end}`,
+        null,
+      );
+
+    expect(await at(0, 5)).toMatchObject({ verified: true });
+    expect(await at(6, 11)).toMatchObject({ verified: true });
+    expect(parse).toHaveBeenCalledTimes(1);
+    parse.mockRestore();
+  });
+});
+
 describe('useBookOrbitNotesSync mergeNotes', () => {
   test('saves pulled notes to disk before it returns, and fails when it cannot', async () => {
     const deps = await passDeps();
@@ -328,14 +346,21 @@ describe('useBookOrbitNotesSync triggers', () => {
     expect(deps.getNotes().map((note) => note.id)).toEqual(['first', 'second']);
   });
 
-  test('fills xpointers from the book once the view is closed', async () => {
+  test('reads a chapter once to fill xpointers after the view closes', async () => {
     const deps = await passDeps();
     h.viewClosed = true;
 
-    const [note] = await deps.populateXPointers([highlight('closing')]);
+    const parse = vi.spyOn(bookData.bookDoc.sections[0]!, 'createDocument');
+    const notes = await deps.populateXPointers([
+      highlight('closing'),
+      { ...highlight('next'), cfi: 'epubcfi(/6/2!/4/2/1:6)' },
+    ]);
 
-    expect(note).toMatchObject({
-      xpointer0: expect.stringMatching(/^\/body\/DocFragment\[1\]\/body\/p/),
-    });
+    expect(notes.map((note) => note.xpointer0)).toEqual([
+      '/body/DocFragment[1]/body/p/text().0',
+      '/body/DocFragment[1]/body/p/text().6',
+    ]);
+    expect(parse).toHaveBeenCalledTimes(1);
+    parse.mockRestore();
   });
 });

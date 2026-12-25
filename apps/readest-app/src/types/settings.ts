@@ -78,6 +78,15 @@ export type KOSyncChecksumMethod = 'binary' | 'filename';
 export type KOSyncFilenameFormat = 'original' | 'author-title' | 'title-author';
 export type KOSyncStrategy = 'prompt' | 'silent' | 'send' | 'receive';
 
+/** How far along the room it has a bar lies: from 0 at the left or top to 1. */
+export interface BarPlace {
+  x: number;
+  y: number;
+}
+
+/** The drawing tools stand `upright` on a wide book and lie `flat` on a phone. */
+export type DrawingToolsPlaces = Partial<Record<'upright' | 'flat', BarPlace>>;
+
 export interface ReadSettings {
   sideBarWidth: string;
   isSideBarPinned: boolean;
@@ -108,6 +117,8 @@ export interface ReadSettings {
   handwritingTool: InkTool;
   handwritingMarkerColor: string;
   handwritingMarkerWidth: number;
+  /** Where the drawing tools were dragged to on this device. */
+  handwritingToolsPlaces?: DrawingToolsPlaces;
 }
 
 export interface KOSyncSettings {
@@ -255,6 +266,25 @@ export interface NeoDBSettings {
   client?: { clientId: string; clientSecret: string };
   lastSyncedAt: number;
   autoSync?: boolean;
+}
+
+export interface AniListSeriesLink {
+  mediaId: number;
+  title: string;
+  /** The chapter AniList is at, as far as this device knows; finished ones past it still have to go out. */
+  progress: number;
+}
+
+/** Device-local, links included: nothing of an AniList account goes to Readest's servers. */
+export interface AniListSettings {
+  enabled: boolean;
+  /** Lasts a year and can't be renewed; emptied once AniList refuses it. */
+  accessToken: string;
+  /** Display only: the account the token belongs to. */
+  username: string;
+  /** The manga each comic series is linked to, by the series' name. */
+  series: Record<string, AniListSeriesLink>;
+  lastSyncedAt: number;
 }
 
 export interface NotionSettings {
@@ -597,6 +627,21 @@ export interface SystemSettings {
    * {@link autoImportFolders}.
    */
   autoImportFolderFormats?: Record<string, string[]>;
+  /**
+   * The "File size larger than" threshold (KB) chosen when each of
+   * {@link autoImportFolders} was imported, keyed by the folder's path as
+   * stored there. Auto-import skips smaller files; a folder watched before this
+   * map existed has no entry and falls back to the dialog's default threshold.
+   * Device-local, and excluded from cloud settings backups alongside
+   * {@link autoImportFolders}.
+   */
+  autoImportFolderMinSizes?: Record<string, number>;
+  /**
+   * How many of the next unread books to keep on this device, keyed by the
+   * series' name. Device-local, and excluded from cloud settings backups via
+   * `BACKUP_SETTINGS_BLACKLIST`.
+   */
+  keepOffline?: Record<string, number>;
 
   keepLogin: boolean;
   alwaysOnTop: boolean;
@@ -741,6 +786,7 @@ export interface SystemSettings {
   hardcover: HardcoverSettings;
   pagebound: PageboundSettings;
   neodb: NeoDBSettings;
+  anilist: AniListSettings;
   notion: NotionSettings;
   obsidian: ObsidianSettings;
   /** Optional by design — see {@link ReadestCloudSettings}. Never defaulted. */

@@ -22,7 +22,7 @@ interface RecentShelfProps {
   fixedColumns: number;
   isSelectMode: boolean;
   selectedBooks: ReadonlySet<string>;
-  onOpenBook: (book: Book) => void;
+  onOpenBook: (book: Book) => Promise<boolean>;
   toggleSelection: (hash: string) => void;
   handleSetSelectMode: (selectMode: boolean) => void;
   handleBookUpload: (book: Book) => void;
@@ -82,7 +82,7 @@ const RecentSlide: React.FC<RecentSlideProps> = ({
     toggleSelection(book.hash);
   };
 
-  const tapBook = useBookTap(onOpenBook, showBookDetailsModal);
+  const { tapBook, opening } = useBookTap(onOpenBook, showBookDetailsModal);
   const focusBook = useBookFocus(showBookDetailsModal);
   const handleActivate = (byKey?: boolean) => {
     if (isSelectMode) {
@@ -101,7 +101,8 @@ const RecentSlide: React.FC<RecentSlideProps> = ({
   });
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
-    if (e.key === 'Enter' || e.key === ' ') {
+    // A key on a button inside the card (cloud, details) presses that button.
+    if ((e.key === 'Enter' || e.key === ' ') && e.target === e.currentTarget) {
       e.preventDefault();
       handleActivate(true);
     }
@@ -134,6 +135,7 @@ const RecentSlide: React.FC<RecentSlideProps> = ({
             coverFit={coverFit}
             isSelectMode={isSelectMode}
             bookSelected={bookSelected}
+            opening={opening}
             transferProgress={transferProgress}
             handleBookUpload={handleBookUpload}
             handleBookDownload={handleBookDownload}
@@ -171,11 +173,11 @@ const RecentShelf: React.FC<RecentShelfProps> = ({
 }) => {
   const _ = useTranslation();
   // `--rs-cols` mirrors the grid's column count: the responsive ladder
-  // (BOOKSHELF_GRID_CLASSES) when auto, or the fixed setting otherwise.
+  // (bookshelfColumns) when auto, or the fixed setting otherwise.
   // `--rs-gap` mirrors the grid's `gap-x-4 sm:gap-x-0` so the width formula
   // subtracts the right gap at each breakpoint.
   const colsClass = autoColumns
-    ? '[--rs-cols:3] sm:[--rs-cols:4] md:[--rs-cols:6] xl:[--rs-cols:8] 2xl:[--rs-cols:12]'
+    ? '[--rs-cols:2] min-[22.5rem]:[--rs-cols:3] sm:[--rs-cols:4] md:[--rs-cols:6] xl:[--rs-cols:8] 2xl:[--rs-cols:12]'
     : '';
   const colsStyle = autoColumns
     ? undefined

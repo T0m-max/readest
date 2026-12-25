@@ -5,7 +5,8 @@ import { PostgrestError } from '@supabase/supabase-js';
 import { createSupabaseClient } from '@/utils/supabase';
 import { BookConfig, BookDataRecord } from '@/types/book';
 import { transformBookConfigToDB } from '@/utils/transform';
-import { transformBookNoteToDB } from '@/utils/transform';
+import { transformBookNoteFromDB, transformBookNoteToDB } from '@/utils/transform';
+import { mergeInkNotes, sameData } from '@/services/handwriting/inkMerge';
 import { sanitizeString, transformBookToDB } from '@/utils/transform';
 import { runMiddleware, corsAllMethods } from '@/utils/cors';
 import {
@@ -90,7 +91,8 @@ export function buildStatusPropagationRow(
 /**
  * Field-level last-writer-wins for a books row's cover: return the
  * {cover_hash, cover_updated_at} with the newer cover_updated_at (ties →
- * client). NULL timestamp = epoch 0. A cover edit shares the row with
+ * client). An omitted cover is not a removal, even if the server cover has
+ * no timestamp either. NULL timestamp = epoch 0. A cover edit shares the row with
  * page-turn progress, so this lets the cover survive even when the whole row
  * is decided the other way by updated_at — the same #4634 hazard the
  * reading_status merge addresses (issue #4544).
@@ -99,7 +101,8 @@ export function resolveCoverMerge(
   client: Pick<DBBook, 'cover_hash' | 'cover_updated_at'>,
   server: Pick<DBBook, 'cover_hash' | 'cover_updated_at'>,
 ): Pick<DBBook, 'cover_hash' | 'cover_updated_at'> {
-  return ms(client.cover_updated_at) >= ms(server.cover_updated_at)
+  return (client.cover_hash || client.cover_updated_at) &&
+    ms(client.cover_updated_at) >= ms(server.cover_updated_at)
     ? { cover_hash: client.cover_hash, cover_updated_at: client.cover_updated_at }
     : { cover_hash: server.cover_hash, cover_updated_at: server.cover_updated_at };
 }
@@ -137,6 +140,7 @@ export function keepOmittedNoteColumns(client: DBBookNote, server: DBBookNote): 
     cfi: client.cfi === undefined ? keptCfi : client.cfi,
     global: client.global === undefined ? server.global : client.global,
     ink: client.ink === undefined ? server.ink : client.ink,
+    ink_meta: client.ink_meta === undefined ? server.ink_meta : client.ink_meta,
     crosspoint: client.crosspoint === undefined ? keptAnchor : client.crosspoint,
   };
 }
@@ -153,6 +157,22 @@ export function keepOmittedConfigColumns(client: DBBookConfig, server: DBBookCon
     search_config: client.search_config === undefined ? server.search_config : client.search_config,
     view_settings: client.view_settings === undefined ? server.view_settings : client.view_settings,
   };
+}
+
+/**
+ * A pushed drawing merged into the stored one stroke by stroke, whichever is
+ * newer; null when the stored one already has all of it. Notes are pulled by
+ * updated_at, so what the merge adds is stamped with the time it is stored: a
+ * device that pulled since it was drawn would never get it. Two drawings from
+ * apps that save them whole stay last-writer-wins, as undefined says.
+ */
+export function mergeInkRows(client: DBBookNote, server: DBBookNote) {
+  if (client.type !== 'ink' || !(client.ink_meta || server.ink_meta)) return undefined;
+  const stored = transformBookNoteFromDB(server);
+  const merged = mergeInkNotes(stored, transformBookNoteFromDB(client));
+  if (sameData({ ...stored, ...merged }, stored)) return null;
+  merged.updatedAt = Math.max(Date.now(), merged.updatedAt, latestChangeMs(server) + 1);
+  return keepOmittedNoteColumns(transformBookNoteToDB(merged, server.user_id), server);
 }
 
 /**
@@ -1102,7 +1122,12 @@ export async function POST(req: NextRequest) {
           } else if (table === 'book_notes') {
             const clientNote = dbRec as DBBookNote;
             const serverNote = serverData as unknown as DBBookNote;
-            if (clientIsNewer) {
+            const drawing = mergeInkRows(clientNote, serverNote);
+            if (drawing) {
+              toUpdate.push(drawing);
+            } else if (drawing === null) {
+              batchAuthoritativeRecords.push(serverData);
+            } else if (clientIsNewer) {
               toUpdate.push(keepOmittedNoteColumns(clientNote, serverNote));
             } else if (takesNoteAnchor(clientNote, serverNote)) {
               toUpdate.push({ ...serverNote, crosspoint: clientNote.crosspoint });
@@ -1246,8 +1271,9 @@ export async function POST(req: NextRequest) {
 
     if (statPages.length > 0) {
       // The "longer-duration-wins" merge (new keys insert, existing keys update
-      // only when the incoming duration is strictly longer) runs inside the
-      // upsert_stat_pages RPC (migration 019) as one INSERT ... ON CONFLICT.
+      // only when the incoming duration is strictly longer, or brings an ext
+      // they lack) runs inside the upsert_stat_pages RPC (migrations 019 and
+      // 039) as one INSERT ... ON CONFLICT.
       // The RPC stamps user_id (auth.uid()) and updated_at (now()) itself.
       // Batches only bound the statement size; clients already chunk at 500.
       const BATCH = 500;

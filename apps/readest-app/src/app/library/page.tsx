@@ -6,6 +6,7 @@ import clsx from 'clsx';
 import * as React from 'react';
 import { MdChevronRight } from 'react-icons/md';
 import { useState, useRef, useEffect, Suspense, useCallback } from 'react';
+import dynamic from 'next/dynamic';
 import { ReadonlyURLSearchParams, useSearchParams } from 'next/navigation';
 
 import { Book, BooksGroup, type LibrarySearchConfig } from '@/types/book';
@@ -14,6 +15,7 @@ import {
   buildBookLookupIndex,
   collectKnownSourcePaths,
   getWatchedFolderExtensions,
+  getWatchedFolderMinSizeBytes,
   isInHiddenDir,
   normalizeFilePathForIndex,
   selectNewImportableFiles,
@@ -110,6 +112,9 @@ import ReadingStatsDialog from '@/components/stats/ReadingStatsDialog';
 import { VocabularyDialog } from '@/components/vocabulary/VocabularyDialog';
 import { KeyboardShortcutsHelp } from '@/components/KeyboardShortcutsHelp';
 import LocalSendManager from '@/components/localsend/LocalSendManager';
+import ComicPreview from './components/ComicPreview';
+import { useOpenBook } from './hooks/useOpenBook';
+import ComicFolder from './components/ComicFolder';
 import { BookDetails, BookDetailSidebar, type MetadataValueType } from '@/components/metadata';
 import { getDirFromUILanguage } from '@/utils/rtl';
 import { UpdaterWindow } from '@/components/UpdaterWindow';
@@ -123,9 +128,12 @@ import { BackupWindow } from './components/BackupWindow';
 import { CacheManagerWindow } from './components/CacheManagerWindow';
 import { useDragDropImport } from './hooks/useDragDropImport';
 import { useTransferManager } from '@/hooks/useTransferQueue';
+import { useKeepOffline } from '@/hooks/useKeepOffline';
+import { useAudioDownloadResume } from './hooks/useAudioDownloadResume';
 import { useAppRouter } from '@/hooks/useAppRouter';
 import { Toast } from '@/components/Toast';
 import {
+  canRemoveFromDeviceOnly,
   createBookGroups,
   findGroupById,
   getBreadcrumbs,
@@ -151,12 +159,13 @@ import useShortcuts from '@/hooks/useShortcuts';
 import { useReplicaPull } from '@/hooks/useReplicaPull';
 import { useCustomFonts } from '@/hooks/useCustomFonts';
 import DropIndicator from '@/components/DropIndicator';
-import SettingsDialog from '@/components/settings/SettingsDialog';
 import ModalPortal from '@/components/ModalPortal';
 import TransferQueuePanel from './components/TransferQueuePanel';
 
-/** Skip tiny non-book artifacts during folder auto-scan (matches the manual import dialog default). */
-const AUTO_IMPORT_MIN_SIZE_BYTES = 20 * 1024;
+// Loaded when it opens: it brings the AI providers, highlight.js and the Notion export with it.
+const SettingsDialog = dynamic(() => import('@/components/settings/SettingsDialog'), {
+  ssr: false,
+});
 
 const IMPORT_CONCURRENCY = 4;
 // How often the library index is persisted during a long import (#5601). A
@@ -366,6 +375,7 @@ const LibraryPageContent = ({ searchParams }: { searchParams: ReadonlyURLSearchP
     groupName: string;
     localized?: boolean;
     columnName?: string;
+    books?: Book[];
   } | null>(null);
   // Direct (non-queued) download progress, keyed by book hash. Entries are
   // added and removed by useBookTransferActions, its only writer.
@@ -379,10 +389,7 @@ const LibraryPageContent = ({ searchParams }: { searchParams: ReadonlyURLSearchP
   const canPinDetails = useCanPinBookDetails();
   const viewSettings = settings.globalViewSettings;
   const demoBooks = useDemoBooks();
-  const scrollRef = useRef<HTMLDivElement | null>(null);
-  const handleScrollerRef = useCallback((el: HTMLDivElement | null) => {
-    scrollRef.current = el;
-  }, []);
+  const [scroller, setScroller] = useState<HTMLDivElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const pageRef = useRef<HTMLDivElement>(null);
   // Tracks paths that failed to import in this session so auto-import does not
@@ -425,13 +432,15 @@ const LibraryPageContent = ({ searchParams }: { searchParams: ReadonlyURLSearchP
   useClipUrlIngress();
   useWebBrowserDownloads();
   useTransferManager(libraryLoaded);
+  useKeepOffline(libraryLoaded);
+  useAudioDownloadResume();
 
   const { pullLibrary, pushLibrary } = useBooksSync();
   // Library-scoped auto-sync for the active third-party cloud provider (WebDAV /
   // Google Drive): keeps library.json current on import / delete / book-close,
   // parity with useBooksSync. No-op when no provider is enabled.
   useLibraryFileSync();
-  useLibraryRefresh(scrollRef, pullLibrary);
+  useLibraryRefresh(scroller, pullLibrary);
   useInboxDrainer();
   const { isDragging } = useDragDropImport();
   useShortcuts({
@@ -956,6 +965,7 @@ const LibraryPageContent = ({ searchParams }: { searchParams: ReadonlyURLSearchP
           localized: targetGroup.localized,
           columnName: getCalibreGroupColumns(targetGroup.books).find((c) => c.value === groupBy)
             ?.label,
+          books: groupBy === LibraryGroupByType.Series ? targetGroup.books : undefined,
         });
       } else {
         setCurrentVirtualGroup(null);
@@ -1059,9 +1069,10 @@ const LibraryPageContent = ({ searchParams }: { searchParams: ReadonlyURLSearchP
       effectiveFiles.push(selectedFile);
     }
 
+    /** Import a file and return the rows to save. */
     const processFile = async (
       selectedFile: (typeof effectiveFiles)[number],
-    ): Promise<Book | null> => {
+    ): Promise<Book[] | null> => {
       const file = selectedFile.file || selectedFile.path;
       if (!file) return null;
       if (!appService) return null;
@@ -1096,11 +1107,13 @@ const LibraryPageContent = ({ searchParams }: { searchParams: ReadonlyURLSearchP
         // `externalLibraryFolders` and incorrectly fall back to copy
         // mode. Pulling the latest snapshot from zustand fixes this.
         const liveSettings = useSettingsStore.getState().settings;
+        const retired: Book[] = [];
         const book = await ingestFile(
           {
             file,
             books: library,
             lookupIndex,
+            retired,
             groupId: resolvedGroupId,
             groupName: resolvedGroupName,
           },
@@ -1108,7 +1121,7 @@ const LibraryPageContent = ({ searchParams }: { searchParams: ReadonlyURLSearchP
         );
         if (!book) return null;
         successfulImports.push(book.title);
-        return book;
+        return [...retired, book];
       } catch (error) {
         const filename = typeof file === 'string' ? file : file.name;
         if (typeof file === 'string') failedPaths.push(file);
@@ -1137,9 +1150,9 @@ const LibraryPageContent = ({ searchParams }: { searchParams: ReadonlyURLSearchP
     // longer stalls three finished siblings, and each completed book streams
     // into the store immediately so the shelf renders incrementally.
     await runWithConcurrency(effectiveFiles, IMPORT_CONCURRENCY, async (selectedFile) => {
-      const book = await processFile(selectedFile);
-      if (book) {
-        await updateBooks(envConfig, [book], { skipSave: true });
+      const rows = await processFile(selectedFile);
+      if (rows) {
+        await updateBooks(envConfig, rows, { skipSave: true });
         checkpoint.touch();
       }
     });
@@ -1200,8 +1213,9 @@ const LibraryPageContent = ({ searchParams }: { searchParams: ReadonlyURLSearchP
     for (const key of autoImportFailedPathsRef.current) existingPaths.add(key);
     const newFiles: SelectedFile[] = [];
     // Read from the live store: the scan that follows a dialog import can run
-    // before this closure sees the formats that import just recorded.
-    const formatsByFolder = useSettingsStore.getState().settings.autoImportFolderFormats;
+    // before this closure sees the filters that import just recorded.
+    const { autoImportFolderFormats: formatsByFolder, autoImportFolderMinSizes: minSizesByFolder } =
+      useSettingsStore.getState().settings;
     for (const folder of folders) {
       try {
         const watchedExts = getWatchedFolderExtensions(folder, formatsByFolder);
@@ -1218,7 +1232,7 @@ const LibraryPageContent = ({ searchParams }: { searchParams: ReadonlyURLSearchP
           }));
         const fresh = selectNewImportableFiles(entries, {
           extensions: watchedExts,
-          minSizeBytes: AUTO_IMPORT_MIN_SIZE_BYTES,
+          minSizeBytes: getWatchedFolderMinSizeBytes(folder, minSizesByFolder),
           existingPaths,
           osPlatform,
         });
@@ -1274,6 +1288,9 @@ const LibraryPageContent = ({ searchParams }: { searchParams: ReadonlyURLSearchP
     updateBook,
     setBooksTransferProgress,
   );
+
+  const [preview, setPreview] = useState<Book>();
+  const { openBook } = useOpenBook({ setLoading, handleBookDownload });
 
   const handleBookDelete = (deleteAction: DeleteAction) => {
     return async (book: Book, syncBooks = true) => {
@@ -1351,6 +1368,15 @@ const LibraryPageContent = ({ searchParams }: { searchParams: ReadonlyURLSearchP
         return false;
       }
     };
+  };
+
+  const removeLocalCopies = async (books: Book[]) => {
+    for (const { hash } of books) {
+      // A sync may have changed the book since, or removed its copy.
+      const book = useLibraryStore.getState().getBookByHash(hash);
+      if (book && canRemoveFromDeviceOnly(book)) await handleBookDelete('local')(book, false);
+    }
+    pushLibrary();
   };
 
   // Audiobookshelf offline downloads (#6256): the shelf's context menu asks
@@ -1453,6 +1479,14 @@ const LibraryPageContent = ({ searchParams }: { searchParams: ReadonlyURLSearchP
   const handleImportPastedText = async (file: File) => {
     setIsSelectMode(false);
     const { importedCount } = await importBooks([{ file }], getImportTargetGroupId());
+    return importedCount > 0;
+  };
+
+  const handleImportComicFolder = async (file: File, isReconnect: boolean) => {
+    setIsSelectMode(false);
+    // A reconnected comic stays in the group it is in.
+    const groupId = isReconnect ? undefined : getImportTargetGroupId();
+    const { importedCount } = await importBooks([{ file }], groupId);
     return importedCount > 0;
   };
 
@@ -1721,17 +1755,19 @@ const LibraryPageContent = ({ searchParams }: { searchParams: ReadonlyURLSearchP
    * `flatten` records the same import's "Folder Structure" pick so later scans
    * can group newly-found books exactly like this import did — it is tracked in
    * a parallel list because only flattened folders need an entry. `extensions`
-   * records the import's ticked formats, so later scans pick up only those;
-   * omitted, the folder keeps the formats it has. A no-op when the folder is
-   * already in the desired state. Errors are swallowed — the
-   * import itself still succeeds; we just won't watch (or stop watching) the
-   * folder until the next successful settings write.
+   * and `minSizeKB` record the import's ticked formats and "File size larger
+   * than" threshold, so later scans filter the same way; omitted, the folder
+   * keeps the ones it has. A no-op when the folder is already in the desired
+   * state. Errors are swallowed — the import itself still succeeds; we just
+   * won't watch (or stop watching) the folder until the next successful
+   * settings write.
    */
   const setAutoImportFolder = async (
     directory: string,
     enabled: boolean,
     flatten: boolean,
     extensions?: string[],
+    minSizeKB?: number,
   ): Promise<void> => {
     const target = normalizeRoot(directory);
     if (!target) return;
@@ -1750,7 +1786,17 @@ const LibraryPageContent = ({ searchParams }: { searchParams: ReadonlyURLSearchP
     else if (extensions) formats[folder] = extensions;
     const formatsChanged =
       formats[folder]?.join() !== liveSettings.autoImportFolderFormats?.[folder]?.join();
-    if (enabled === present && flattenWanted === flattenPresent && !formatsChanged) return;
+    const minSizes = { ...liveSettings.autoImportFolderMinSizes };
+    if (!enabled) delete minSizes[folder];
+    else if (minSizeKB !== undefined) minSizes[folder] = minSizeKB;
+    const minSizeChanged = minSizes[folder] !== liveSettings.autoImportFolderMinSizes?.[folder];
+    if (
+      enabled === present &&
+      flattenWanted === flattenPresent &&
+      !formatsChanged &&
+      !minSizeChanged
+    )
+      return;
     // Append only when the folder isn't listed yet: re-adding an existing entry
     // would move it to the end and shuffle the Watched Folders list under the
     // user's finger every time they flip a row's structure.
@@ -1766,6 +1812,7 @@ const LibraryPageContent = ({ searchParams }: { searchParams: ReadonlyURLSearchP
       autoImportFolders: next,
       autoImportFlattenFolders: nextFlatten,
       autoImportFolderFormats: formats,
+      autoImportFolderMinSizes: minSizes,
     };
     setSettings(nextSettings);
     try {
@@ -1836,6 +1883,7 @@ const LibraryPageContent = ({ searchParams }: { searchParams: ReadonlyURLSearchP
       result.autoImport,
       result.flatten,
       result.extensions,
+      result.minSizeKB,
     );
 
     // Re-grant scopes for the directory before scanning. This matters
@@ -2030,7 +2078,11 @@ const LibraryPageContent = ({ searchParams }: { searchParams: ReadonlyURLSearchP
     checkLastOpenBooks ||
     checkPendingLaunchLink
   ) {
-    return <div className={clsx('full-height bg-base-200', isWebPwa && 'fixed inset-0')} />;
+    return (
+      <div
+        className={clsx('full-height bg-base-200 eink:bg-base-100', isWebPwa && 'fixed inset-0')}
+      />
+    );
   }
 
   const showBookshelf = libraryLoaded || libraryBooks.length > 0;
@@ -2044,6 +2096,7 @@ const LibraryPageContent = ({ searchParams }: { searchParams: ReadonlyURLSearchP
   };
 
   const bookDetailProps = {
+    onPreview: setPreview,
     onClose: () => setShowDetailsBook(null),
     onTogglePin: canPinDetails ? handleToggleDetailsPin : undefined,
     // Pinned with none picked, the shelf's first book is shown: editing it picks it.
@@ -2189,12 +2242,22 @@ const LibraryPageContent = ({ searchParams }: { searchParams: ReadonlyURLSearchP
             </div>
           )}
           {currentVirtualGroup && (
-            <GroupHeader
-              groupBy={currentVirtualGroup.groupBy}
-              groupName={currentVirtualGroup.groupName}
-              localized={currentVirtualGroup.localized}
-              columnName={currentVirtualGroup.columnName}
-            />
+            <div
+              style={{
+                paddingRight: `${shelfInset('right')}px`,
+                paddingLeft: `${shelfInset('left')}px`,
+              }}
+            >
+              <GroupHeader
+                groupBy={currentVirtualGroup.groupBy}
+                groupName={currentVirtualGroup.groupName}
+                localized={currentVirtualGroup.localized}
+                columnName={currentVirtualGroup.columnName}
+                books={currentVirtualGroup.books}
+                onOpenBook={openBook}
+                onRemoveCopies={removeLocalCopies}
+              />
+            </div>
           )}
           <BookshelvesDialog />
           {showBookshelf && (
@@ -2216,7 +2279,7 @@ const LibraryPageContent = ({ searchParams }: { searchParams: ReadonlyURLSearchP
                   isSelectMode={isSelectMode}
                   isSelectAll={isSelectAll}
                   isSelectNone={isSelectNone}
-                  onScrollerRef={handleScrollerRef}
+                  onScrollerRef={setScroller}
                   handleImportBooks={setImportMenuAnchor}
                   handleBookUpload={handleBookUpload}
                   handleBookDownload={handleBookDownload}
@@ -2271,6 +2334,7 @@ const LibraryPageContent = ({ searchParams }: { searchParams: ReadonlyURLSearchP
           onOpenFeeds={handleShowFeeds}
         />
       )}
+      <ComicFolder onImport={handleImportComicFolder} />
       <NowPlayingBar isSelectMode={isSelectMode} />
       <BookDetails
         book={showDetailsBook}
@@ -2278,6 +2342,18 @@ const LibraryPageContent = ({ searchParams }: { searchParams: ReadonlyURLSearchP
         panel={detailsPanel}
         {...bookDetailProps}
       />
+      {preview && (
+        <ComicPreview
+          book={preview}
+          onClose={(cfi) => {
+            setPreview(undefined);
+            if (cfi) {
+              setShowDetailsBook(null);
+              void openBook(preview, cfi);
+            }
+          }}
+        />
+      )}
       {isTransferQueueOpen && (
         <ModalPortal>
           <TransferQueuePanel />
@@ -2378,7 +2454,7 @@ const LibraryPageContent = ({ searchParams }: { searchParams: ReadonlyURLSearchP
 
 const LibraryPage = () => {
   return (
-    <Suspense fallback={<div className='full-height bg-base-200' />}>
+    <Suspense fallback={<div className='full-height bg-base-200 eink:bg-base-100' />}>
       <LibraryPageWithSearchParams />
     </Suspense>
   );

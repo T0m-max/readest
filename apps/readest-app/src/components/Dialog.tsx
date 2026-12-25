@@ -12,6 +12,7 @@ import { useResponsiveSize } from '@/hooks/useResponsiveSize';
 import { impactFeedback } from '@tauri-apps/plugin-haptics';
 import { eventDispatcher } from '@/utils/event';
 import { getHorizontalInsetStyle } from '@/utils/insets';
+import { isPickerOpen } from '@/utils/picker';
 import { focusEnd, hasTabStopAhead } from '@/utils/tabFocus';
 import { Overlay } from './Overlay';
 
@@ -97,7 +98,8 @@ const Dialog: React.FC<DialogProps> = ({
 }) => {
   const _ = useTranslation();
   const { appService } = useEnv();
-  const { systemUIVisible, statusBarHeight, safeAreaInsets, isIPhoneDuo } = useThemeStore();
+  const { systemUIVisible, statusBarHeight, safeAreaInsets, isIPhoneDuo, navigationBarInsets } =
+    useThemeStore();
   const { acquireBackKeyInterception, releaseBackKeyInterception } = useDeviceControlStore();
   const [isFullHeightInMobile, setIsFullHeightInMobile] = useState(!snapHeight);
   // A mobile sheet sized by its content (a confirmation) rests at the bottom,
@@ -112,9 +114,11 @@ const Dialog: React.FC<DialogProps> = ({
   const previousActiveElementRef = useRef<HTMLElement | null>(null);
   // Set while a Tab that started inside the dialog moves focus.
   const tabFromInsideRef = useRef<'forward' | 'back' | null>(null);
-  // The key listeners below are bound once per open, so they read the latest onBack here.
-  const onBackRef = useRef(onBack);
-  onBackRef.current = onBack;
+  // The key listeners below are bound once per open, so they read the latest handler here.
+  const onKeyBackRef = useRef(onBack ?? onClose);
+  useLayoutEffect(() => {
+    onKeyBackRef.current = onBack ?? onClose;
+  });
   const iconSize22 = useResponsiveSize(22);
   const isMobile = window.innerWidth < 640 || window.innerHeight < 640;
   const [keyboardInset, setKeyboardInset] = useState(0);
@@ -131,7 +135,10 @@ const Dialog: React.FC<DialogProps> = ({
     // after it left the caret under the keyboard long enough for Android to
     // pan the whole window, and pan it back once the sheet caught up.
     const update = () => {
-      const inset = document.documentElement.clientHeight - vv.height;
+      const root = document.documentElement;
+      // While Android's navigation buttons show, the dialog already ends above them.
+      const buttons = root.dataset['navigationBar'] ? (navigationBarInsets?.bottom ?? 0) : 0;
+      const inset = root.clientHeight - vv.height - buttons;
       setKeyboardInset(inset > 1 ? inset : 0);
       // Should the webview itself have panned the page up to reveal the
       // caret, resting on the keyboard reveals it anyway; take the pan back.
@@ -145,7 +152,7 @@ const Dialog: React.FC<DialogProps> = ({
       vv.removeEventListener('scroll', update);
       setKeyboardInset(0);
     };
-  }, [isOpen, aboveKeyboard]);
+  }, [isOpen, aboveKeyboard, navigationBarInsets]);
 
   // Callers gate the body on the same flag they pass as `isOpen`
   // (`<Dialog isOpen={open}>{open && <Body />}</Dialog>`), so the body would
@@ -158,6 +165,11 @@ const Dialog: React.FC<DialogProps> = ({
   const lastBodyRef = useRef<ReactNode>(null);
   const [isBodyHoldOver, setIsBodyHoldOver] = useState(false);
   if (isOpen) lastBodyRef.current = children;
+  // On e-ink (no open animation to keep) a dialog that has never opened is its element alone:
+  // callers find it by id to open it, and the library's dozen closed ones took ~0.5 s of a Kindle's
+  // launch with their chrome.
+  const hasOpenedRef = useRef(isOpen || !window.__READEST_IS_EINK);
+  if (isOpen) hasOpenedRef.current = true;
   const body = isOpen ? children : isBodyHoldOver ? null : lastBodyRef.current;
 
   useEffect(() => {
@@ -230,12 +242,14 @@ const Dialog: React.FC<DialogProps> = ({
     if (dialogRef.current?.querySelector('dialog[open]')) return false;
     if (event instanceof CustomEvent) {
       if (event.detail.keyName === 'Back') {
-        (onBackRef.current ?? onClose)();
+        onKeyBackRef.current();
         return true;
       }
     } else {
       if (event.key === 'Escape') {
-        (onBackRef.current ?? onClose)();
+        // Escape in an open <select> closes its list, not the dialog around it.
+        const select = event.target instanceof Element && event.target.closest('select');
+        if (!select || !isPickerOpen(select)) onKeyBackRef.current();
       } else if (event.key === 'Tab') {
         keepTabInside(event);
       }
@@ -429,19 +443,22 @@ const Dialog: React.FC<DialogProps> = ({
     pendingSwipeRef.current = null;
   };
 
+  const dialogProps = {
+    ref: dialogRef,
+    id: id ?? 'dialog',
+    tabIndex: -1,
+    open: isOpen,
+    'aria-label': title,
+    'aria-hidden': !isOpen,
+    className: clsx(
+      'modal sm:min-w-90 z-50 h-full w-full items-start! bg-transparent! sm:w-full sm:items-center!',
+      className,
+    ),
+  };
+  if (!hasOpenedRef.current) return <dialog {...dialogProps} />;
+
   return (
-    <dialog
-      ref={dialogRef}
-      id={id ?? 'dialog'}
-      tabIndex={-1}
-      open={isOpen}
-      aria-label={title}
-      aria-hidden={!isOpen}
-      className={clsx(
-        'modal sm:min-w-90 z-50 h-full w-full items-start! bg-transparent! sm:w-full sm:items-center!',
-        className,
-      )}
-    >
+    <dialog {...dialogProps}>
       <Overlay
         captureBlocking={isOpen}
         className={clsx(

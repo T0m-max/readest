@@ -10,11 +10,30 @@ const h = vi.hoisted(() => ({
   clock: null as unknown,
   streamUrl: null as ((contentPath: string) => string) | null,
   library: [] as Array<Record<string, unknown>>,
+  claimed: 0,
+  loaded: undefined as string | undefined,
   client: {
     getManifest: async () => ({ revision: 1, book: { title: 'T', authors: ['A'] } }),
     getPlaybackState: async () => null,
     putPlaybackState: vi.fn(async () => ({ revision: 2 })),
+    serverUrl: 'https://home.example/books',
+    downloadAsset: vi.fn(async (_path: string, _file: string, _onProgress: unknown) => ({})),
   },
+  mimeType: 'audio/mpeg',
+  native: false,
+}));
+
+vi.mock('@/services/audiobook/trackDownload', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/services/audiobook/trackDownload')>()),
+  needsNativePlayer: ({ mimeType }: { mimeType: string }) => h.native && mimeType === 'audio/mp4',
+}));
+vi.mock('@tauri-apps/api/core', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@tauri-apps/api/core')>()),
+  invoke: async (_cmd: string, args?: { payload: { action: string; path?: string } }) => {
+    if (args?.payload.action === 'load') h.loaded = args.payload.path;
+    return { session: 1 };
+  },
+  addPluginListener: async () => ({ unregister: () => {} }),
 }));
 
 vi.mock('@/services/bookorbit/createClient', () => ({ createBookOrbitClient: () => h.client }));
@@ -23,7 +42,7 @@ vi.mock('@/services/bookorbit/mediaProxy', () => ({
 }));
 vi.mock('@/services/bookorbit/manifest', () => ({
   manifestTracks: () => [
-    { index: 1, startOffset: 0, duration: 3600, contentUrl: '/a/1', mimeType: 'audio/mpeg' },
+    { index: 1, startOffset: 0, duration: 3600, contentUrl: '/a/1', mimeType: h.mimeType },
   ],
   manifestChapters: () => [],
   manifestAssetIds: () => ['a1'],
@@ -34,7 +53,12 @@ vi.mock('@/services/bookorbit/manifest', () => ({
   }),
 }));
 vi.mock('@/services/tts/TTSSessionManager', () => ({
-  ttsSessionManager: { getSessionByHash: () => null, claim: () => {} },
+  ttsSessionManager: {
+    getSessionByHash: () => null,
+    claim: () => {
+      h.claimed += 1;
+    },
+  },
 }));
 vi.mock('@/services/audiobook/AudiobookClock', () => ({
   BlobAudioClock: class {},
@@ -50,6 +74,7 @@ vi.mock('@/services/audiobook/AudiobookController', () => ({
     getCurrentChapter() {
       return null;
     }
+    setDownloadPercent() {}
   },
 }));
 vi.mock('@/store/libraryStore', () => ({
@@ -83,6 +108,20 @@ beforeEach(() => {
   h.library = [{ hash: 'h1', title: 'T', duration: 3600, progress: [1800, 3600] }];
   h.client.putPlaybackState.mockClear();
   h.streamUrl = null;
+  h.claimed = 0;
+  h.native = false;
+  h.mimeType = 'audio/mpeg';
+});
+
+// #9199: the listener left this book's player while it was opening, and may
+// have started something else since; claiming now would stop it.
+describe('an open the listener has left', () => {
+  it('drops out without claiming the session', async () => {
+    const res = await openBookOrbitAudiobookSession({ appService, book, isCurrent: () => false });
+
+    expect(res).toBeNull();
+    expect(h.claimed).toBe(0);
+  });
 });
 
 describe('BookOrbit session end', () => {
@@ -144,5 +183,36 @@ describe('BookOrbit session clock', () => {
     await open(true);
 
     expect(h.clock).toBeInstanceOf(BlobAudioClock);
+  });
+
+  // #9490: the Linux app's web view has no AAC decoder, and its native player
+  // plays files only.
+  it('downloads an M4B for the native player in the Linux app', async () => {
+    h.native = true;
+    h.mimeType = 'audio/mp4';
+    h.streamUrl = (path) => `http://127.0.0.1:9/s/media?u=${encodeURIComponent(path)}`;
+    await openBookOrbitAudiobookSession({
+      appService: {
+        saveLibraryBooks: vi.fn(),
+        exists: async () => false,
+        deleteDir: async () => {},
+        createDir: async () => {},
+        resolveFilePath: async (path: string) => `/cache/${path}`,
+      } as never,
+      book,
+    });
+
+    expect(h.clock).toBeInstanceOf(NativeAudiobookClock);
+    await (h.clock as InstanceType<typeof NativeAudiobookClock>).load(
+      h.source!.resolveUrl('/a/1'),
+      0,
+    );
+    expect(h.loaded).toMatch(/^\/cache\/.+/);
+    expect(h.client.downloadAsset).toHaveBeenCalledExactlyOnceWith(
+      '/a/1',
+      h.loaded,
+      expect.any(Function),
+      expect.any(AbortSignal),
+    );
   });
 });

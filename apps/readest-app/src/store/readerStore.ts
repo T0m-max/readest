@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 
 import {
+  Book,
   BookContent,
   BookConfig,
   PageInfo,
@@ -20,12 +21,14 @@ import {
   openPseStreamBook,
   parsePseStreamFileName,
 } from '@/services/opds/pseStream';
-import type { FileSystem } from '@/types/system';
+import type { AppService, FileSystem } from '@/types/system';
+import type { SystemSettings } from '@/types/settings';
 import { isFeedBookUrl, parseFeedBookUrl } from '@/services/rss/feedBookUrl';
 import { openFeedBookDoc } from '@/services/rss/feedReader';
 import { computeBookNav, hydrateBookNav, isBookNavCacheCurrent, updateToc } from '@/services/nav';
 import {
   formatTitle,
+  getLocalBookFilename,
   getMetadataHash,
   getPrimaryLanguage,
   parseSeriesPosition,
@@ -39,7 +42,7 @@ import { clearBookProgress, getBookProgress, setBookProgress } from './readerPro
 import { uniqueId } from '@/utils/misc';
 import { getWidePages, type WidePagesOptions } from '@/utils/spread';
 
-interface ViewState {
+export interface ViewState {
   /* Unique key for each book view */
   key: string;
   view: FoliateView | null;
@@ -73,6 +76,33 @@ interface ViewState {
   viewSettings: ViewSettings | null;
 }
 
+// The fit and direction the book's series was last read in, for a volume that
+// opens for the first time.
+const getSeriesFit = async (book: Book, appService: AppService, settings: SystemSettings) => {
+  const series = book.metadata?.series?.trim();
+  if (!series) return undefined;
+  const volumes = useLibraryStore
+    .getState()
+    .library.filter(
+      (other) =>
+        other.hash !== book.hash &&
+        other.format === book.format &&
+        !other.deletedAt &&
+        other.progress &&
+        other.metadata?.series?.trim() === series,
+    )
+    .sort((a, b) => b.updatedAt - a.updatedAt);
+  for (const volume of volumes) {
+    // Read on another device only, it has no settings here.
+    // One that can't be read doesn't keep this book from opening.
+    const config = await appService.loadBookConfig(volume, settings).catch(() => null);
+    if (!config?.location || !config.viewSettings) continue;
+    const { viewSettings } = config;
+    return { zoomMode: viewSettings.zoomMode, writingMode: viewSettings.writingMode };
+  }
+  return undefined;
+};
+
 interface ReaderStore {
   viewStates: { [key: string]: ViewState };
   bookKeys: string[];
@@ -105,9 +135,10 @@ interface ReaderStore {
     timeinfo: TimeInfo,
     range: Range,
     fraction: number,
+    atEnd?: boolean,
   ) => void;
   getProgress: (key: string) => BookProgress | null;
-  setView: (key: string, view: FoliateView) => void;
+  setView: (key: string, view: FoliateView | null) => void;
   getView: (key: string | null) => FoliateView | null;
   getViews: () => FoliateView[];
   getViewsById: (id: string) => FoliateView[];
@@ -281,6 +312,7 @@ export const useReaderStore = create<ReaderStore>((set, get) => ({
       const isFeed = !!book.url && isFeedBookUrl(book.url);
       let bookDoc = bookData?.bookDoc;
       let docFormat = bookData?.docFormat;
+      let fileStamp = bookData?.fileStamp;
       let file: File | null = bookData?.file ?? null;
       // Per-book config and the third-party annotation module are pure IO
       // with no dependency on the document load. Kick them off here so their
@@ -316,22 +348,37 @@ export const useReaderStore = create<ReaderStore>((set, get) => ({
           bookDoc = await openFeedBookDoc(fs, book.hash, feedUrl, book.title);
           file = null;
         } else {
+          // An EPUB keeps what its first open parsed from its package and
+          // navigation, restored on later opens instead of parsed again (not an
+          // Audiobookshelf ebook, format ABS: the server can replace its file).
+          const loadSnapshot = async () => {
+            if (book.format !== 'EPUB') return undefined;
+            fileStamp = await appService.getBookFileStamp(book);
+            return fileStamp ? appService.loadBookCache(book, 'epub.json', fileStamp) : null;
+          };
           // resolveNativeBookFilePath only reads `book` (it feeds the Rust
           // EPUB prefetch), so it can race the content load instead of
           // queueing behind it.
-          const [content, nativeFilePath] = await Promise.all([
+          const [content, nativeFilePath, epubSnapshot] = await Promise.all([
             appService.loadBookContent(book) as Promise<BookContent>,
             appService.resolveNativeBookFilePath(book).catch((err: unknown) => {
               console.warn('resolveNativeBookFilePath failed', err);
               return null;
             }),
+            loadSnapshot(),
           ]);
           file = content.file;
           const config = await configPromise;
           const doc = await new DocumentLoader(file, {
             nativeFilePath: nativeFilePath ?? undefined,
             widePages: makeWidePages(config),
+            epubSnapshot,
           }).open();
+          if (fileStamp && doc.epubSnapshot) {
+            appService
+              .saveBookCache(book, 'epub.json', doc.epubSnapshot, fileStamp)
+              .catch((e: unknown) => console.warn('Failed to keep the parsed EPUB', e));
+          }
           bookDoc = doc.book;
           docFormat = doc.format;
           if (doc.format === 'CBZ') config.widePages = getWidePages(bookDoc.sections);
@@ -399,7 +446,15 @@ export const useReaderStore = create<ReaderStore>((set, get) => ({
       if (file && (!bookDoc.metadata.title || bookDoc.metadata.title === file.name)) {
         bookDoc.metadata.title = getBaseFilename(file.name);
       }
-      book.sourceTitle = formatTitle(bookDoc.metadata.title);
+      // The managed file is named after sourceTitle: keep one that still finds it.
+      const fileTitle = formatTitle(bookDoc.metadata.title);
+      if (
+        !book.sourceTitle ||
+        (book.sourceTitle !== fileTitle &&
+          !(await appService.exists(getLocalBookFilename(book), 'Books')))
+      ) {
+        book.sourceTitle = fileTitle;
+      }
       // Correct language codes mistakenly set with language names
       if (typeof bookDoc.metadata?.language === 'string') {
         if (bookDoc.metadata.language in SUPPORTED_LANGNAMES) {
@@ -415,8 +470,10 @@ export const useReaderStore = create<ReaderStore>((set, get) => ({
       if (bookDoc.metadata.belongsTo?.series) {
         const belongsTo = bookDoc.metadata.belongsTo.series;
         const series = Array.isArray(belongsTo) ? belongsTo[0] : belongsTo;
-        if (series) {
-          book.metadata.series = book.metadata.series ?? formatTitle(series.name);
+        const seriesName = series && formatTitle(series.name);
+        // The file's index and total don't apply once the book is in another series
+        if (series && (book.metadata.series ?? seriesName) === seriesName) {
+          book.metadata.series = seriesName;
           book.metadata.seriesIndex =
             book.metadata.seriesIndex ?? parseSeriesPosition(series.position);
           book.metadata.seriesTotal =
@@ -433,7 +490,19 @@ export const useReaderStore = create<ReaderStore>((set, get) => ({
 
       const isFixedLayout =
         bookDoc.rendition?.layout === 'pre-paginated' || FIXED_LAYOUT_FORMATS.has(book.format);
-      const newBookData: BookData = { id, book, file, config, bookDoc, docFormat, isFixedLayout };
+      if (isFixedLayout && !config.location) {
+        Object.assign(config.viewSettings!, await getSeriesFit(book, appService, settings));
+      }
+      const newBookData: BookData = {
+        id,
+        book,
+        file,
+        config,
+        bookDoc,
+        docFormat,
+        fileStamp,
+        isFixedLayout,
+      };
       useBookDataStore.setState((state) => ({
         booksData: {
           ...state.booksData,
@@ -534,6 +603,7 @@ export const useReaderStore = create<ReaderStore>((set, get) => ({
     timeinfo: TimeInfo,
     range: Range,
     fraction: number,
+    atEnd?: boolean,
   ) => {
     const id = key.split('-')[0]!;
     const bookData = useBookDataStore.getState().booksData[id];
@@ -552,10 +622,22 @@ export const useReaderStore = create<ReaderStore>((set, get) => ({
       if (existingBook.readingStatus === 'unread') {
         newReadingStatus = undefined;
       }
-      if (progressPercentage >= 100 && existingBook.readingStatus !== 'finished') {
+      // A two-page spread is at its left page, so the last one can end a page
+      // short. Pages still being laid out can look like the end from anywhere.
+      const onLastSpread = !!atEnd && progress[0] >= progress[1] - 1;
+      if (
+        (progressPercentage >= 100 || onLastSpread) &&
+        existingBook.readingStatus !== 'finished'
+      ) {
         newReadingStatus = 'finished';
       }
-      updateBookProgress(id, progress, newReadingStatus);
+      // foliate repeats a page turn's relocate once its scroll settles: an unchanged entry
+      // stays, so library subscribers don't re-render
+      const unchanged =
+        existingBook.progress?.[0] === progress[0] &&
+        existingBook.progress?.[1] === progress[1] &&
+        existingBook.readingStatus === newReadingStatus;
+      if (!unchanged) updateBookProgress(id, progress, newReadingStatus);
     }
 
     // Only the primary view persists progress into the shared bookData
@@ -566,6 +648,13 @@ export const useReaderStore = create<ReaderStore>((set, get) => ({
       useBookDataStore.setState((state) => {
         const existing = state.booksData[id];
         if (!existing) return state;
+        const { config } = existing;
+        if (
+          config?.location === location &&
+          config.progress?.[0] === progress[0] &&
+          config.progress?.[1] === progress[1]
+        )
+          return state;
         return {
           booksData: {
             ...state.booksData,

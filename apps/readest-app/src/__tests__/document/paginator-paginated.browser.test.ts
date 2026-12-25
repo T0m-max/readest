@@ -63,6 +63,19 @@ const waitForFillComplete = async (el: Renderer, timeout = 10000) => {
   }
 };
 
+/**
+ * Wait until the paginator takes a page preview. It refuses one while the
+ * sections around the page load after a jump, and on a slow machine one
+ * section can take longer than the 500 ms waitForFillComplete allows (#9434).
+ */
+const waitForPreviewReady = async (el: Renderer, forward = false) => {
+  await waitForFillComplete(el);
+  await vi.waitUntil(async () => (await el.previewPage!(forward, async () => true)) !== null, {
+    timeout: 10000,
+    interval: 20,
+  });
+};
+
 /** Hold snapshot encoding open so tests can interrupt a preview after capture starts. */
 const startPausedPreview = async (paginator: Renderer, signal?: AbortSignal) => {
   let complete!: () => void;
@@ -193,7 +206,7 @@ describe('Paginator multi-view architecture (browser)', () => {
     it('previews an adjacent page without relocating or changing the reading position', async () => {
       await setupAt(book.sections!.findIndex((s) => s.linear !== 'no'));
       await paginator.next();
-      await waitForFillComplete(paginator);
+      await waitForPreviewReady(paginator);
       const position = paginator.containerPosition;
       const key = paginator.getPageTurnKey?.();
       expect(key).toBeTruthy();
@@ -215,7 +228,7 @@ describe('Paginator multi-view architecture (browser)', () => {
     it('restores a failed preview before allowing the next navigation', async () => {
       await setupAt(book.sections!.findIndex((s) => s.linear !== 'no'));
       await paginator.next();
-      await waitForFillComplete(paginator);
+      await waitForPreviewReady(paginator);
       const position = paginator.containerPosition;
       await expect(
         paginator.previewPage?.(false, async () => {
@@ -230,7 +243,7 @@ describe('Paginator multi-view architecture (browser)', () => {
     it('restores the viewport on contact before an in-flight snapshot finishes', async () => {
       await setupAt(book.sections!.findIndex((s) => s.linear !== 'no'));
       await paginator.next();
-      await waitForFillComplete(paginator);
+      await waitForPreviewReady(paginator);
       const position = paginator.containerPosition;
       const abort = new AbortController();
       const { preview, complete } = await startPausedPreview(paginator, abort.signal);
@@ -249,7 +262,7 @@ describe('Paginator multi-view architecture (browser)', () => {
     it('unlocks a cancelled preview without waiting for slow snapshot encoding', async () => {
       await setupAt(book.sections!.findIndex((s) => s.linear !== 'no'));
       await paginator.next();
-      await waitForFillComplete(paginator);
+      await waitForPreviewReady(paginator);
       const abort = new AbortController();
       const { preview, complete } = await startPausedPreview(paginator, abort.signal);
       abort.abort();
@@ -269,7 +282,7 @@ describe('Paginator multi-view architecture (browser)', () => {
 
     it('takes a turn asked for as soon as the last one has painted', async () => {
       await setupAt(book.sections!.findIndex((s) => s.linear !== 'no' && s.size > 5000));
-      await waitForFillComplete(paginator);
+      await waitForPreviewReady(paginator, true);
       const fractions: number[] = [];
       paginator.addEventListener('relocate', ((e: CustomEvent) => {
         fractions.push(e.detail.fraction);
@@ -310,7 +323,7 @@ describe('Paginator multi-view architecture (browser)', () => {
     ])('reaches capture readiness after a preview is cancelled %s', async (timing) => {
       await setupAt(book.sections!.findIndex((s) => s.linear !== 'no'));
       await paginator.next();
-      await waitForFillComplete(paginator);
+      await waitForPreviewReady(paginator);
       const previewPage = paginator.previewPage!.bind(paginator);
       const cancelledCapture = vi.fn();
       const previewSpy = vi
@@ -355,7 +368,7 @@ describe('Paginator multi-view architecture (browser)', () => {
     it('does not overwrite a resize reanchor when the old snapshot completes', async () => {
       await setupAt(book.sections!.findIndex((s) => s.linear !== 'no'));
       await paginator.next();
-      await waitForFillComplete(paginator);
+      await waitForPreviewReady(paginator);
       const { preview, complete } = await startPausedPreview(paginator);
       try {
         paginator.style.width = '600px';
@@ -484,6 +497,14 @@ describe('Paginator multi-view architecture (browser)', () => {
       const w = wrapper.getBoundingClientRect();
       return !(w.right > c.left && w.left < c.right && w.bottom > c.top && w.top < c.bottom);
     };
+    /** Sections whose aria-hidden disagrees with what is on screen. */
+    const mismatches = (el: Renderer) =>
+      el.getContents().flatMap(({ doc, index }) => {
+        const wrapper = getViewWrappers(el).find((w) => wrapperContainsIframeForIndex(w, doc))!;
+        const hidden = wrapper.getAttribute('aria-hidden') === 'true';
+        const offScreen = index !== el.primaryIndex && isOffScreen(wrapper, el);
+        return hidden === offScreen ? [] : [`${index}: ${hidden ? 'hidden' : 'exposed'}`];
+      });
 
     it('keeps the primary view interactive and never sets inert', async () => {
       const firstLinear = book.sections!.findIndex((s) => s.linear !== 'no');
@@ -533,7 +554,6 @@ describe('Paginator multi-view architecture (browser)', () => {
       await waitForFillComplete(paginator);
 
       await paginator.goTo({ index: second });
-      await new Promise((r) => setTimeout(r, 300));
 
       expect(paginator.primaryIndex).toBe(second);
 
@@ -559,6 +579,37 @@ describe('Paginator multi-view architecture (browser)', () => {
           expect(wrapper!.getAttribute('aria-hidden')).not.toBe('true');
         }
       }
+    });
+
+    it('updates aria-hidden on a jump to a section that is not loaded', async () => {
+      await setupAt(4);
+      await waitForFillComplete(paginator);
+      const loaded = paginator.getContents().map((c) => c.index!);
+      const target = Math.max(...loaded) + 1;
+
+      await paginator.goTo({ index: target });
+
+      expect(paginator.primaryIndex).toBe(target);
+      // The neighbor stays loaded, off the page the jump landed on
+      expect(paginator.getContents().map((c) => c.index)).toContain(target - 1);
+      expect(mismatches(paginator)).toEqual([]);
+    });
+
+    it('updates aria-hidden on a jump within a section in scrolled mode', async () => {
+      paginator = createPaginator();
+      paginator.setAttribute('flow', 'scrolled');
+      paginator.open(book);
+      const stabilized = waitForStabilized(paginator);
+      await paginator.goTo({ index: 4, anchor: 1 });
+      await stabilized;
+      await waitForFillComplete(paginator);
+      expect(mismatches(paginator)).toEqual([]);
+      const end = paginator.containerPosition;
+
+      await paginator.scrollToAnchor!(0);
+
+      expect(paginator.containerPosition).toBeLessThan(end);
+      expect(mismatches(paginator)).toEqual([]);
     });
   });
 
@@ -1067,13 +1118,14 @@ describe('FoliateView CFI navigation (browser)', () => {
       let previews: unknown[] = [];
       const onPreview = (e: Event) => previews.push((e as CustomEvent).detail);
       view.addEventListener('preview', onPreview);
-      // A resize can cancel a preview during its paint frames: try again.
+      // It is refused while sections load (#9434), and a resize can cancel it
+      // during its paint frames: try again.
       await vi.waitUntil(
         async () => {
           previews = [];
           return (await view.renderer.previewPage!(forward, async () => 'captured')) !== null;
         },
-        { timeout: 3000, interval: 20 },
+        { timeout: 10000, interval: 20 },
       );
       view.removeEventListener('preview', onPreview);
       expect(previews).toHaveLength(2);

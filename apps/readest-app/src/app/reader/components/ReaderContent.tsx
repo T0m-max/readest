@@ -2,6 +2,7 @@
 
 import clsx from 'clsx';
 import React, { useEffect, useRef, useState } from 'react';
+import dynamic from 'next/dynamic';
 import { useRouter, useSearchParams } from 'next/navigation';
 
 import { Book } from '@/types/book';
@@ -29,6 +30,7 @@ import {
   closeReaderWindowOrGoToLibrary,
   ensureMainLibraryWindow,
   navigateToLibrary,
+  navigateToReader,
 } from '@/utils/nav';
 import { clearDiscordPresence } from '@/utils/discord';
 import { getLockedPanX } from '../utils/lockedPan';
@@ -53,14 +55,19 @@ import SideBar from './sidebar/SideBar';
 import Notebook from './notebook/Notebook';
 import LocalSendManager from '@/components/localsend/LocalSendManager';
 import BooksGrid from './BooksGrid';
-import SettingsDialog from '@/components/settings/SettingsDialog';
 import AudiobookPairingDialog from './audiobook/AudiobookPairingDialog';
 import HardcoverLinkDialog from './hardcover/HardcoverLinkDialog';
 import PageboundLinkDialog from './pagebound/PageboundLinkDialog';
 import NeoDBLinkDialog from './neodb/NeoDBLinkDialog';
+import AniListLinkDialog from './anilist/AniListLinkDialog';
 import ModalPortal from '@/components/ModalPortal';
 import NotebookTransitionAlert from './notebook/NotebookTransitionAlert';
 import OpeningCover from './OpeningCover';
+
+// Loaded when it opens: it brings the AI providers, highlight.js and the Notion export with it.
+const SettingsDialog = dynamic(() => import('@/components/settings/SettingsDialog'), {
+  ssr: false,
+});
 
 /**
  * How long the close path waits for the Notion flush before giving up on it.
@@ -80,24 +87,35 @@ const ReaderContent: React.FC<{ ids?: string; settings: SystemSettings }> = ({ i
   const searchParams = useSearchParams();
   const { envConfig, appService } = useEnv();
   const { bookKeys, dismissBook, getNextBookKey } = useBooksManager();
-  const { sideBarBookKey, setSideBarBookKey } = useSidebarStore();
-  const { saveSettings } = useSettingsStore();
+  // Selected, not whole stores: this renders the whole reader, and an opening book updates the
+  // reader store many times.
+  const sideBarBookKey = useSidebarStore((s) => s.sideBarBookKey);
+  const setSideBarBookKey = useSidebarStore((s) => s.setSideBarBookKey);
+  const saveSettings = useSettingsStore((s) => s.saveSettings);
   const getConfig = useBookDataStore((s) => s.getConfig);
   const setConfig = useBookDataStore((s) => s.setConfig);
   const getBookData = useBookDataStore((s) => s.getBookData);
   const saveConfig = useBookDataStore((s) => s.saveConfig);
-  const { getView, setBookKeys, getViewSettings } = useReaderStore();
-  const { initViewState, getViewState, clearViewState } = useReaderStore();
-  const { isSettingsDialogOpen, settingsDialogBookKey } = useSettingsStore();
+  const getView = useReaderStore((s) => s.getView);
+  const setBookKeys = useReaderStore((s) => s.setBookKeys);
+  const getViewSettings = useReaderStore((s) => s.getViewSettings);
+  const initViewState = useReaderStore((s) => s.initViewState);
+  const getViewState = useReaderStore((s) => s.getViewState);
+  const clearViewState = useReaderStore((s) => s.clearViewState);
+  const isSettingsDialogOpen = useSettingsStore((s) => s.isSettingsDialogOpen);
+  const settingsDialogBookKey = useSettingsStore((s) => s.settingsDialogBookKey);
   const [showDetailsBook, setShowDetailsBook] = useState<Book | null>(null);
   const [audiobookBookKey, setAudiobookBookKey] = useState<string | null>(null);
   const [hardcoverLinkBookKey, setHardcoverLinkBookKey] = useState<string | null>(null);
   const [pageboundLinkBookKey, setPageboundLinkBookKey] = useState<string | null>(null);
   const [neodbLinkBookKey, setNeoDBLinkBookKey] = useState<string | null>(null);
+  const [anilistLinkBookKey, setAniListLinkBookKey] = useState<string | null>(null);
   // What the render reads from the book data: which books are loaded, not their configs, which
   // change on every page turn.
   useBookDataStore((s) => s.getBookData(bookKeys?.[0] ?? '')?.book);
   useBookDataStore((s) => s.getBookData(bookKeys?.[0] ?? '')?.bookDoc);
+  // ...and whether the first book's view settings are ready.
+  useReaderStore((s) => !!s.viewStates[bookKeys?.[0] ?? '']?.viewSettings);
   useBookDataStore((s) => (audiobookBookKey ? s.getBookData(audiobookBookKey)?.bookDoc : null));
   const [shareDialogState, setShareDialogState] = useState<{
     book: Book;
@@ -154,6 +172,21 @@ const ReaderContent: React.FC<{ ids?: string; settings: SystemSettings }> = ({ i
     enabled: appService !== null && gamepadEnabled && (!isAndroidApp || androidGamepadConnected),
   });
 
+  const loadBook = (id: string, key: string, isPrimary: boolean) =>
+    initViewState(envConfig, id, key, isPrimary).catch((error) => {
+      console.log('Error initializing book', key, error);
+      setErrorLoading(true);
+      eventDispatcher.dispatch('toast', {
+        message: _('Unable to open book'),
+        callback: async () => {
+          const service = await envConfig.getAppService();
+          await closeReaderWindowOrGoToLibrary(service, router);
+        },
+        timeout: 2000,
+        type: 'error',
+      });
+    });
+
   useEffect(() => {
     if (isInitiating.current) return;
     isInitiating.current = true;
@@ -193,19 +226,7 @@ const ReaderContent: React.FC<{ ids?: string; settings: SystemSettings }> = ({ i
       const isPrimary = !uniqueIds.has(id);
       uniqueIds.add(id);
       if (!getViewState(key)) {
-        initViewState(envConfig, id, key, isPrimary).catch((error) => {
-          console.log('Error initializing book', key, error);
-          setErrorLoading(true);
-          eventDispatcher.dispatch('toast', {
-            message: _('Unable to open book'),
-            callback: async () => {
-              const service = await envConfig.getAppService();
-              await closeReaderWindowOrGoToLibrary(service, router);
-            },
-            timeout: 2000,
-            type: 'error',
-          });
-        });
+        loadBook(id, key, isPrimary);
         if (index === 0) setSideBarBookKey(key);
       }
     });
@@ -229,15 +250,21 @@ const ReaderContent: React.FC<{ ids?: string; settings: SystemSettings }> = ({ i
       const detail = event.detail as { bookKey?: string } | undefined;
       if (detail?.bookKey) setNeoDBLinkBookKey(detail.bookKey);
     };
+    const handleLinkAniListSeries = (event: CustomEvent) => {
+      const detail = event.detail as { bookKey?: string } | undefined;
+      if (detail?.bookKey) setAniListLinkBookKey(detail.bookKey);
+    };
     eventDispatcher.on('manage-audiobook', handleManageAudiobook);
     eventDispatcher.on('hardcover-link-book', handleLinkHardcoverBook);
     eventDispatcher.on('pagebound-link-book', handleLinkPageboundBook);
     eventDispatcher.on('neodb-link-book', handleLinkNeoDBBook);
+    eventDispatcher.on('anilist-link-series', handleLinkAniListSeries);
     return () => {
       eventDispatcher.off('manage-audiobook', handleManageAudiobook);
       eventDispatcher.off('hardcover-link-book', handleLinkHardcoverBook);
       eventDispatcher.off('pagebound-link-book', handleLinkPageboundBook);
       eventDispatcher.off('neodb-link-book', handleLinkNeoDBBook);
+      eventDispatcher.off('anilist-link-series', handleLinkAniListSeries);
     };
   }, []);
 
@@ -297,17 +324,37 @@ const ReaderContent: React.FC<{ ids?: string; settings: SystemSettings }> = ({ i
     eventDispatcher.on('beforereload', handleCloseBooks);
     eventDispatcher.on('close-reader', handleCloseReaderToLibrary);
     eventDispatcher.on('go-to-library', handleCloseBooksToLibrary);
+    eventDispatcher.on('read-next-book', handleReadNextBook);
     eventDispatcher.on('quit-app', handleCloseBooks);
     return () => {
       window.removeEventListener('beforeunload', handleCloseBooks);
       eventDispatcher.off('beforereload', handleCloseBooks);
       eventDispatcher.off('close-reader', handleCloseReaderToLibrary);
       eventDispatcher.off('go-to-library', handleCloseBooksToLibrary);
+      eventDispatcher.off('read-next-book', handleReadNextBook);
       eventDispatcher.off('quit-app', handleCloseBooks);
       unlistenOnCloseWindow?.then((fn) => fn());
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [bookKeys, appService?.hasWindow]);
+
+  // Closing waits for its saves, so one that fails (a full disk, say) would
+  // keep the window open with the book already torn down. Its other saves then
+  // fail as well: they share the question, and a No stands for all of them.
+  const retrySaveRef = useRef<Promise<boolean> | undefined>(undefined);
+  const saveOrAsk = async (save: () => Promise<void>) => {
+    try {
+      await save();
+    } catch (error) {
+      console.error('Failed to save on closing:', error);
+      retrySaveRef.current ??= appService?.ask(
+        _('Your latest changes could not be saved. Try again before closing?'),
+      );
+      if (!(await retrySaveRef.current)) return;
+      retrySaveRef.current = undefined;
+      await saveOrAsk(save);
+    }
+  };
 
   const saveBookConfig = async (bookKey: string) => {
     const { isPrimary } = getViewState(bookKey) || {};
@@ -317,7 +364,6 @@ const ReaderContent: React.FC<{ ids?: string; settings: SystemSettings }> = ({ i
     const config = getConfig(bookKey);
     const { book } = getBookData(bookKey) || {};
     if (isPrimary && book && config) {
-      const settings = useSettingsStore.getState().settings;
       eventDispatcher.dispatch('sync-book-progress', { bookKey });
       eventDispatcher.dispatch('flush-kosync', { bookKey });
       eventDispatcher.dispatch('flush-hardcover-sync', { bookKey });
@@ -325,11 +371,14 @@ const ReaderContent: React.FC<{ ids?: string; settings: SystemSettings }> = ({ i
       // can unload the document while a flush is still in flight, and losing
       // the reading position costs the user more than deferring a Notion push
       // (the push is idempotent and resumes on the next sync).
-      await saveConfig(envConfig, bookKey, config, settings);
-      // saveConfig defers the library.json write by up to 30s, and closing the
-      // last window quits the app on Windows/Linux before it lands: the shelf
-      // then shows the old progress on the next launch (#6623).
-      await flushPendingLibrarySave();
+      await saveOrAsk(async () => {
+        // Read at each try: they can change in another window while it asks.
+        await saveConfig(envConfig, bookKey, config, useSettingsStore.getState().settings);
+        // saveConfig defers the library.json write by up to 30s, and closing the
+        // last window quits the app on Windows/Linux before it lands: the shelf
+        // then shows the old progress on the next launch (#6623).
+        await flushPendingLibrarySave();
+      });
       await Promise.race([
         Promise.all([
           eventDispatcher.dispatch('flush-notion-sync', { bookKey }),
@@ -413,9 +462,9 @@ const ReaderContent: React.FC<{ ids?: string; settings: SystemSettings }> = ({ i
   };
 
   const closeBooks = async (keepTTSAlive: boolean) => {
-    const currentSettings = useSettingsStore.getState().settings;
     await Promise.all(bookKeys.map((key) => saveConfigAndCloseBook(key, keepTTSAlive)));
-    await saveSettings(envConfig, currentSettings);
+    // Read at each try, as above.
+    await saveOrAsk(() => saveSettings(envConfig, useSettingsStore.getState().settings));
   };
 
   const handleCloseReaderToLibrary = async (event: CustomEvent): Promise<void> => {
@@ -426,6 +475,24 @@ const ReaderContent: React.FC<{ ids?: string; settings: SystemSettings }> = ({ i
         onClose?.();
       };
       await (onClose ? leaveToLibrary(close) : close());
+    });
+  };
+
+  // The next book of the series takes the place of the one just finished, in the
+  // same window and history entry, so Back leaves it for the library. Its Read
+  // Aloud stops: the player that could pause it goes with it.
+  const handleReadNextBook = async (event: CustomEvent) => {
+    const { bookHash } = event.detail as { bookHash: string };
+    await runNotebookTransition(bookKeys, async () => {
+      await closeBooks(false);
+      retrySaveRef.current = undefined;
+      const key = `${bookHash}-${uniqueId()}`;
+      const book = useLibraryStore.getState().getBookByHash(bookHash);
+      if (book && !getBookData(bookHash)?.bookDoc) setOpening({ key, book });
+      setBookKeys([key]);
+      loadBook(bookHash, key, true);
+      setSideBarBookKey(key);
+      navigateToReader(router, [bookHash], '', { scroll: false, replace: true });
     });
   };
 
@@ -508,6 +575,8 @@ const ReaderContent: React.FC<{ ids?: string; settings: SystemSettings }> = ({ i
         return;
       }
       await closeBook();
+      // The books still open ask for themselves when they close.
+      if (!isLastBook) retrySaveRef.current = undefined;
       if (isLastBook) {
         const openWithFiles = (await parseOpenWithFiles(appService)) || [];
         if (appService?.hasWindow && !ttsSessionManager.getActiveSession()) {
@@ -610,6 +679,12 @@ const ReaderContent: React.FC<{ ids?: string; settings: SystemSettings }> = ({ i
         )}
         {neodbLinkBookKey && (
           <NeoDBLinkDialog bookKey={neodbLinkBookKey} onClose={() => setNeoDBLinkBookKey(null)} />
+        )}
+        {anilistLinkBookKey && (
+          <AniListLinkDialog
+            bookKey={anilistLinkBookKey}
+            onClose={() => setAniListLinkBookKey(null)}
+          />
         )}
         <Notebook />
         <LocalSendManager />

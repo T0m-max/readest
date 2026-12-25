@@ -10,9 +10,10 @@ const h = vi.hoisted(() => {
   const appService = {
     hasWindow: true,
     isDesktopApp: false,
-    saveSettings: vi.fn(async () => {}),
-    saveBookConfig: vi.fn(async (_book: unknown, _config: unknown) => {}),
+    saveSettings: vi.fn(async (_settings: unknown) => {}),
+    saveBookConfig: vi.fn(async (_book: unknown, _config: unknown, _settings: unknown) => {}),
     saveLibraryBooks: vi.fn(async (_books: unknown[]) => {}),
+    ask: vi.fn(async (_message: string) => false),
   };
   return {
     appService,
@@ -20,6 +21,7 @@ const h = vi.hoisted(() => {
     onCloseWindow: vi.fn(async (_callback: () => unknown) => () => {}),
     navigate: vi.fn(),
     notebookSaved: vi.fn(() => true),
+    bookKeys: ['h1-k1'],
   };
 });
 
@@ -37,7 +39,7 @@ vi.mock('@/hooks/useAndroidGamepadConnection', () => ({
 }));
 vi.mock('@/hooks/useGamepad', () => ({ useGamepad: () => {} }));
 vi.mock('@/app/reader/hooks/useBooksManager', () => ({
-  default: () => ({ bookKeys: ['h1-k1'], dismissBook: vi.fn(), getNextBookKey: vi.fn() }),
+  default: () => ({ bookKeys: h.bookKeys, dismissBook: vi.fn(), getNextBookKey: vi.fn() }),
 }));
 vi.mock('@/app/reader/hooks/useBookShortcuts', () => ({ default: () => {} }));
 vi.mock('@/app/reader/hooks/useNotebookDocumentCoordinator', () => ({
@@ -75,6 +77,7 @@ import ReaderContent from '@/app/reader/components/ReaderContent';
 import { flushPendingLibrarySave, useBookDataStore } from '@/store/bookDataStore';
 import { useLibraryStore } from '@/store/libraryStore';
 import { useReaderStore } from '@/store/readerStore';
+import { useSettingsStore } from '@/store/settingsStore';
 import { eventDispatcher } from '@/utils/event';
 
 const book = {
@@ -132,6 +135,79 @@ describe('ReaderContent window close', () => {
     expect(saved.find((b) => b.hash === 'h1')?.progress).toEqual([29, 39]);
   });
 
+  // The window waits for this close: one that threw left it open for good.
+  // With a full disk all its saves fail, and one No is an answer for them all.
+  test.each([
+    ['closes when a failed save is given up', [false], 1, 1],
+    ['saves again when asked to', [true, true], 2, 2],
+  ])('%s', async (_name, answers, configSaves, settingsSaves) => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    render(<ReaderContent settings={{} as SystemSettings} />);
+    await waitFor(() => expect(h.onCloseWindow).toHaveBeenCalled());
+    // Opening the book may have saved the settings already.
+    await act(async () => {});
+    h.appService.saveSettings.mockClear();
+
+    h.appService.saveBookConfig.mockRejectedValueOnce(new Error('disk full'));
+    h.appService.saveSettings.mockRejectedValueOnce(new Error('disk full'));
+    for (const answer of answers) h.appService.ask.mockResolvedValueOnce(answer);
+    const close = h.onCloseWindow.mock.calls.at(-1)![0];
+    await expect(close()).resolves.toBeUndefined();
+
+    expect(h.appService.ask).toHaveBeenCalledTimes(answers.length);
+    expect(h.appService.saveBookConfig).toHaveBeenCalledTimes(configSaves);
+    expect(h.appService.saveSettings).toHaveBeenCalledTimes(settingsSaves);
+  });
+
+  test('asks once for two books that fail to save together', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { booksData } = useBookDataStore.getState();
+    const second = { ...book, hash: 'h2' };
+    useLibraryStore.getState().setLibrary([book, second]);
+    useBookDataStore.setState({
+      booksData: { ...booksData, h2: { ...booksData['h1']!, id: 'h2', book: second } },
+    });
+    const { viewStates } = useReaderStore.getState();
+    useReaderStore.setState({
+      viewStates: { ...viewStates, 'h2-k2': { ...viewStates['h1-k1']!, key: 'h2-k2' } },
+    });
+    h.bookKeys = ['h1-k1', 'h2-k2'];
+    try {
+      render(<ReaderContent settings={{} as SystemSettings} />);
+      await waitFor(() => expect(h.onCloseWindow).toHaveBeenCalled());
+      h.appService.saveBookConfig.mockRejectedValueOnce(new Error('disk full'));
+      h.appService.saveBookConfig.mockRejectedValueOnce(new Error('disk full'));
+      h.appService.ask.mockResolvedValueOnce(true);
+      await h.onCloseWindow.mock.calls.at(-1)![0]();
+
+      expect(h.appService.ask).toHaveBeenCalledOnce();
+      const saved = h.appService.saveBookConfig.mock.calls.map(([saved]) => (saved as Book).hash);
+      expect(saved.sort()).toEqual(['h1', 'h1', 'h2', 'h2']);
+    } finally {
+      h.bookKeys = ['h1-k1'];
+    }
+  });
+
+  // The question can wait behind another window while its settings change there.
+  test('saves with the settings as they are once the question is answered', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    render(<ReaderContent settings={{} as SystemSettings} />);
+    await waitFor(() => expect(h.onCloseWindow).toHaveBeenCalled());
+    const changed = { ...useSettingsStore.getState().settings, screenBrightness: 42 };
+    h.appService.saveBookConfig.mockRejectedValueOnce(new Error('disk full'));
+    h.appService.ask.mockImplementationOnce(async () => {
+      useSettingsStore.getState().setSettings(changed);
+      return true;
+    });
+    await h.onCloseWindow.mock.calls.at(-1)![0]();
+
+    // The book leaves out what it shares with these, so it needs the same ones.
+    expect(h.appService.saveBookConfig.mock.calls.at(-1)![2]).toMatchObject({
+      screenBrightness: 42,
+    });
+    expect(h.appService.saveSettings.mock.calls.at(-1)![0]).toMatchObject({ screenBrightness: 42 });
+  });
+
   // A controller's B with nothing left to close leaves the book the way the
   // toolbar's Go to Library does (#7201), closing a reader window of its own.
   test('goes to the library on a go-to-library event', async () => {
@@ -174,6 +250,57 @@ describe('ReaderContent window close', () => {
 
     await act(() => eventDispatcher.dispatch('go-to-library'));
     expect(h.navigate).toHaveBeenCalledOnce();
+  });
+
+  describe('reading on with the next book of the series (#9242)', () => {
+    const next = { ...book, hash: 'h2', title: 'Next' };
+    const { initViewState } = useReaderStore.getState();
+    const openNext = vi.fn(async () => {});
+    beforeEach(() => {
+      useLibraryStore.getState().setLibrary([book, next]);
+      useReaderStore.setState({ initViewState: openNext });
+    });
+    afterEach(() => {
+      openNext.mockReset();
+      useReaderStore.setState({ initViewState });
+    });
+    const readOn = () => act(() => eventDispatcher.dispatch('read-next-book', { bookHash: 'h2' }));
+
+    test('saves the finished book, then takes its place in the same history entry', async () => {
+      const stopReadAloud = vi.fn();
+      eventDispatcher.on('tts-stop', stopReadAloud);
+      render(<ReaderContent settings={{} as SystemSettings} />);
+      await waitFor(() => expect(h.onCloseWindow).toHaveBeenCalled());
+      await readOn();
+      eventDispatcher.off('tts-stop', stopReadAloud);
+      expect(stopReadAloud.mock.calls.map(([event]) => event.detail)).toEqual([
+        { bookKey: 'h1-k1' },
+      ]);
+
+      const saved = h.appService.saveLibraryBooks.mock.calls.at(-1)![0] as Book[];
+      expect(saved.find((b) => b.hash === 'h1')?.progress).toEqual([29, 39]);
+      const { bookKeys, viewStates } = useReaderStore.getState();
+      expect(bookKeys).toEqual([expect.stringMatching(/^h2-/)]);
+      expect(viewStates['h1-k1']).toBeUndefined();
+      expect(openNext).toHaveBeenCalledExactlyOnceWith(h.envConfig, 'h2', bookKeys[0], true);
+      expect(h.navigate).toHaveBeenCalledExactlyOnceWith(
+        expect.stringMatching(/^\/reader(\/|\?ids=)h2$/),
+        expect.anything(),
+      );
+    });
+
+    test('stays when notebook text is not saved yet', async () => {
+      render(<ReaderContent settings={{} as SystemSettings} />);
+      await waitFor(() => expect(h.onCloseWindow).toHaveBeenCalled());
+      h.notebookSaved.mockReturnValueOnce(false);
+      await readOn();
+
+      expect(useReaderStore.getState().viewStates['h1-k1']).toBeDefined();
+      expect(openNext).not.toHaveBeenCalled();
+      await readOn();
+      expect(openNext).toHaveBeenCalledOnce();
+      expect(h.navigate).toHaveBeenCalledOnce();
+    });
   });
 
   // An answer typed in the book's own form fields reaches the store a second
@@ -286,6 +413,31 @@ describe('ReaderContent subscriptions', () => {
       useBookDataStore.setState((state) => ({
         booksData: { ...state.booksData, h1: { ...state.booksData['h1']!, bookDoc: null } },
       })),
+    );
+    expect(onRender).toHaveBeenCalled();
+    expect(container.querySelector('.reader-content')).toBeNull();
+  });
+
+  // An opening book updates its view state many times (loading, progress, the view); the reader
+  // below re-renders only when the first book's view settings come or go
+  test('a view state update does not re-render it; view settings going away does', async () => {
+    const onRender = vi.fn();
+    const { container } = render(
+      <Profiler id='reader' onRender={onRender}>
+        <ReaderContent settings={{} as SystemSettings} />
+      </Profiler>,
+    );
+    await waitFor(() => expect(container.querySelector('.reader-content')).not.toBeNull());
+    await act(async () => {});
+    onRender.mockClear();
+    const viewState = useReaderStore.getState().viewStates['h1-k1']!;
+    act(() =>
+      useReaderStore.setState({ viewStates: { 'h1-k1': { ...viewState, loading: false } } }),
+    );
+    act(() => useReaderStore.setState({ hoveredBookKey: 'h1-k1' }));
+    expect(onRender).not.toHaveBeenCalled();
+    act(() =>
+      useReaderStore.setState({ viewStates: { 'h1-k1': { ...viewState, viewSettings: null } } }),
     );
     expect(onRender).toHaveBeenCalled();
     expect(container.querySelector('.reader-content')).toBeNull();
