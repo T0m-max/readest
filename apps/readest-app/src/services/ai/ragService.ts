@@ -139,28 +139,36 @@ async function indexBookInternal(
     const embeddingModelName = embeddingName(settings);
     aiLogger.embedding.start(embeddingModelName, allChunks.length);
 
-    const texts = allChunks.map((c) => c.text);
+    // Bound each request independently of the length of the book. The SDK's
+    // default item limit can exceed OpenAI's 300k-token aggregate input limit.
+    const batchSize = 64;
+    const model = provider.getEmbeddingModel();
     try {
-      const { embeddings } = await withRetryAndTimeout(
-        () => {
-          checkBookIndexAbort(signal);
-          return withRequestSignal(signal, (abortSignal) =>
-            embedMany({
-              model: provider.getEmbeddingModel(),
-              values: texts,
-              abortSignal,
-            }),
-          );
-        },
-        AI_TIMEOUTS.EMBEDDING_BATCH,
-        { ...AI_RETRY_CONFIGS.EMBEDDING, signal },
-      );
-
-      for (let i = 0; i < allChunks.length; i++) {
-        allChunks[i]!.embedding = embeddings[i];
+      for (let start = 0; start < allChunks.length; start += batchSize) {
+        const batch = allChunks.slice(start, start + batchSize);
+        const values = batch.map((chunk) => chunk.text);
+        const { embeddings } = await withRetryAndTimeout(
+          () => {
+            checkBookIndexAbort(signal);
+            return withRequestSignal(signal, (abortSignal) =>
+              embedMany({ model, values, abortSignal }),
+            );
+          },
+          AI_TIMEOUTS.EMBEDDING_BATCH,
+          { ...AI_RETRY_CONFIGS.EMBEDDING, signal },
+        );
+        for (const [i, chunk] of batch.entries()) chunk.embedding = embeddings[i];
+        onProgress?.({
+          current: start + batch.length,
+          total: allChunks.length,
+          phase: 'embedding',
+        });
       }
-      onProgress?.({ current: allChunks.length, total: allChunks.length, phase: 'embedding' });
-      aiLogger.embedding.complete(embeddings.length, allChunks.length, embeddings[0]?.length || 0);
+      aiLogger.embedding.complete(
+        allChunks.length,
+        allChunks.length,
+        allChunks[0]?.embedding?.length || 0,
+      );
     } catch (e) {
       aiLogger.embedding.error('batch', (e as Error).message);
       throw e;

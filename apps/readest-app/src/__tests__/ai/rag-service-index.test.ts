@@ -67,3 +67,33 @@ test('stops without a retry backoff when the run is aborted mid-request', async 
     vi.useRealTimers();
   }
 });
+
+test('indexes large books in bounded batches with progress and stable vector order', async () => {
+  const batches: number[] = [];
+  let id = 0;
+  vi.mocked(embedMany).mockImplementation(async ({ values }) => {
+    batches.push(values.length);
+    return { embeddings: values.map(() => [id++]) } as never;
+  });
+  const progress: number[] = [];
+  const sections = Array.from({ length: 130 }, (_, i) => ({
+    ...bookDoc.sections[0]!,
+    id: String(i),
+  }));
+  await indexBook(
+    { sections },
+    'long-book',
+    { ...settings, provider: 'openrouter', openrouterTranslatorId: 'tr' },
+    (event) => {
+      if (event.phase === 'embedding') progress.push(event.current);
+    },
+  );
+  expect(batches).toEqual([64, 64, 2]);
+  expect(progress).toEqual([0, 64, 128, 130]);
+  expect(
+    vi
+      .mocked(aiStore.saveChunks)
+      .mock.calls.at(-1)![0]
+      .map((c) => c.embedding),
+  ).toEqual(sections.map((_, i) => [i]));
+});

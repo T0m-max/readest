@@ -91,6 +91,7 @@
     "worktree:rm": "pnpm exec tsx scripts/worktree-rm.ts"
   },
   "dependencies": {
+    "@ai-sdk/openai": "3.0.126",
     "@ai-sdk/openai-compatible": "^2.0.81",
     "@ai-sdk/react": "^3.0.302",
     "@assistant-ui/react": "0.11.58",

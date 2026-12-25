@@ -145,9 +145,11 @@ export function createTauriAdapter(getOptions: () => TauriAdapterOptions): ChatM
 
         aiLogger.chat.complete(text.length);
       } catch (error) {
-        if ((error as Error).name !== 'AbortError') {
-          aiLogger.chat.error((error as Error).message);
-          throw error;
+        if ((error as Error)?.name !== 'AbortError') {
+          const message = error instanceof Error ? error.message : String(error);
+          aiLogger.chat.error(message);
+          // A rejected adapter promise leaves the composer with a blank reply.
+          yield { status: { type: 'incomplete', reason: 'error', error: message } };
         }
       }
     },

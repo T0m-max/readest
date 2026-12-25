@@ -4,6 +4,10 @@ import type { AIMessage } from '@/services/ai/types';
 import AIAssistant from '@/app/reader/components/notebook/AIAssistant';
 
 const chat = vi.hoisted(() => ({
+  indexBook: vi.fn(async () => {}),
+  run: vi.fn(
+    async (): Promise<unknown> => ({ content: [{ type: 'text', text: 'Ready to read' }] }),
+  ),
   activeConversationId: 'saved-chat' as string | null,
   activeConversationBookHash: 'book' as string | null,
   currentBookHash: 'book' as string | null,
@@ -63,9 +67,7 @@ vi.mock('@/store/aiChatStore', () => ({
 vi.mock('@/services/ai', () => ({
   aiLogger: { rag: { indexError: () => {} } },
   createTauriAdapter: () => ({
-    async run() {
-      return { content: [{ type: 'text', text: 'Ready to read' }] };
-    },
+    run: chat.run,
   }),
 }));
 vi.mock('@/services/ai/adapters', () => ({
@@ -73,7 +75,7 @@ vi.mock('@/services/ai/adapters', () => ({
     async isIndexed() {
       return book.indexed;
     }
-    async indexBook() {}
+    indexBook = chat.indexBook;
   },
   ReedyBackend: class {},
   ReedySourceStore: class {
@@ -171,6 +173,27 @@ it('offers Start Indexing again when the index was dropped while indexing', asyn
 
   expect(screen.queryByPlaceholderText('Ask about this book...')).toBeNull();
   expect(screen.getByText('Start Indexing').tagName).toBe('BUTTON');
+});
+
+it('shows the indexing error and clears it on retry', async () => {
+  book.data = { bookDoc: {} };
+  book.indexed = false;
+  chat.indexBook.mockRejectedValueOnce(new Error('Maximum request size exceeded'));
+  render(<AIAssistant bookKey='book-1' />);
+  fireEvent.click(await screen.findByText('Start Indexing'));
+  expect((await screen.findByRole('alert')).textContent).toContain('Maximum request size exceeded');
+  fireEvent.click(screen.getByText('Start Indexing'));
+  await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
+});
+
+it('shows a rejected tool call instead of an empty answer', async () => {
+  chat.run.mockResolvedValueOnce({
+    status: { type: 'incomplete', reason: 'error', error: 'Model rejected tools' },
+  });
+  render(<AIAssistant bookKey='book-1' />);
+  await screen.findByText(EMPTY_STATE);
+  await send('Find this passage');
+  expect((await screen.findByRole('alert')).textContent).toContain('Model rejected tools');
 });
 
 it('saves the first notebook question and reply without needing New Chat', async () => {

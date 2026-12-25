@@ -109,6 +109,9 @@ importers:
 
   apps/readest-app:
     dependencies:
+      '@ai-sdk/openai':
+        specifier: 3.0.126
+        version: 3.0.126(zod@4.6.7)
       '@ai-sdk/openai-compatible':
         specifier: ^2.0.81
         version: 2.0.81(zod@4.6.7)
@@ -767,6 +770,12 @@ packages:
 
   '@ai-sdk/openai-compatible@2.0.81':
     resolution: {integrity: sha512-L14Jd0lAFKNM42l9TxlpwkNiyMlSvSvGySLc9GN4FB0qOo4/WmYOeLyn/CPhghIr0K4O6vH1y0nChxGljq2ccg==}
+    engines: {node: '>=18'}
+    peerDependencies:
+      zod: '>=4.6.6 <5'
+
+  '@ai-sdk/openai@3.0.126':
+    resolution: {integrity: sha512-IHOe6MQgrC22WDUA+rQcfK/H3rUmtgHFRYh/BsnpHzXPyVQyvhymKh5r7fgxQsJ8vVyp+esPpQ7/4fr8hr6Iuw==}
     engines: {node: '>=18'}
     peerDependencies:
       zod: '>=4.6.6 <5'
@@ -8800,6 +8809,12 @@ snapshots:
       zod: 4.6.7
 
   '@ai-sdk/openai-compatible@2.0.81(zod@4.6.7)':
+    dependencies:
+      '@ai-sdk/provider': 3.0.18
+      '@ai-sdk/provider-utils': 4.0.57(patch_hash=d133f4100de3ea1efe5738900131161d41615fb3e9747933a01106420c5997e5)(zod@4.6.7)
+      zod: 4.6.7
+
+  '@ai-sdk/openai@3.0.126(zod@4.6.7)':
     dependencies:
       '@ai-sdk/provider': 3.0.18
       '@ai-sdk/provider-utils': 4.0.57(patch_hash=d133f4100de3ea1efe5738900131161d41615fb3e9747933a01106420c5997e5)(zod@4.6.7)
