@@ -46,13 +46,14 @@ jobs:
           NEXT_PUBLIC_APP_PLATFORM: web
           NEXT_PUBLIC_SELFHOST_BUILD: 'false'
           NEXT_PUBLIC_DISABLE_UPDATER: ''
-        run: pnpm --filter @readest/readest-app test --run --maxWorkers=4 src/__tests__/services/customServerConfig.test.ts src/__tests__/services/runtimeConfig-custom-server.test.ts src/__tests__/components/ServerSettingsPanel.test.tsx src/__tests__/helpers/auth.test.ts src/__tests__/services/environment.test.ts src/__tests__/utils/supabase-storage-key.test.ts src/__tests__/services/command-registry-extended.test.ts
+        run: pnpm --filter @readest/readest-app test --run --maxWorkers=4 src/__tests__/services/customServerConfig.test.ts src/__tests__/services/runtimeConfig-custom-server.test.ts src/__tests__/components/ServerSettingsPanel.test.tsx src/__tests__/helpers/auth.test.ts src/__tests__/services/environment.test.ts src/__tests__/utils/supabase-storage-key.test.ts src/__tests__/services/command-registry-extended.test.ts src/__tests__/ai
       - name: Type check and lint
         run: pnpm lint
       - name: Validate preparation and release scripts
         run: node --test scripts/prepare-selfhost.test.mjs scripts/publish-selfhost-release.test.mjs
 
   desktop:
+    name: ${{ matrix.name }}
     needs: verify
     strategy:
       fail-fast: false
@@ -63,26 +64,11 @@ jobs:
             target: x86_64-pc-windows-msvc
             targets: x86_64-pc-windows-msvc
             bundles: nsis
-          - os: windows-latest
-            name: windows-arm64
-            target: aarch64-pc-windows-msvc
-            targets: aarch64-pc-windows-msvc
-            bundles: nsis
           - os: macos-latest
             name: macos-universal
             target: universal-apple-darwin
             targets: x86_64-apple-darwin,aarch64-apple-darwin
             bundles: dmg
-          - os: ubuntu-22.04
-            name: linux-x64
-            target: x86_64-unknown-linux-gnu
-            targets: x86_64-unknown-linux-gnu
-            bundles: deb,rpm
-          - os: ubuntu-22.04-arm
-            name: linux-arm64
-            target: aarch64-unknown-linux-gnu
-            targets: aarch64-unknown-linux-gnu
-            bundles: deb,rpm
     runs-on: ${{ matrix.os }}
     timeout-minutes: 120
     steps:
@@ -100,14 +86,13 @@ jobs:
       - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
         with:
           targets: ${{ matrix.targets }}
+      # Cargo checks out Turso's snapshot fixtures, which exceed MAX_PATH.
+      - name: Allow long paths in Windows dependency checkouts
+        if: runner.os == 'Windows'
+        run: git config --global core.longpaths true
       - uses: Swatinem/rust-cache@f0d9c3887740aee45f6153b24b3a6b815192ec16 # v2
         with:
           key: selfhost-${{ matrix.name }}
-      - name: Install Linux build dependencies
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y pkg-config libfontconfig-dev libgtk-3-dev libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf xdg-utils libnss3 libgbm-dev libasound2-dev libudev-dev libxkbcommon-x11-0 rpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm --filter @readest/readest-app setup-vendors
       - name: Prepare independent app identity
@@ -121,8 +106,6 @@ jobs:
           path: |
             target/**/bundle/nsis/*.exe
             target/**/bundle/dmg/*.dmg
-            target/**/bundle/deb/*.deb
-            target/**/bundle/rpm/*.rpm
           if-no-files-found: error
           retention-days: 14
 
