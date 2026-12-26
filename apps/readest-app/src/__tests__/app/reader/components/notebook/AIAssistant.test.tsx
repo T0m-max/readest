@@ -1,3 +1,4 @@
+import { useBookDraft } from '@/components/assistant/ChatAnnotations';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { AIMessage } from '@/services/ai/types';
@@ -13,7 +14,9 @@ const chat = vi.hoisted(() => ({
   currentBookHash: 'book' as string | null,
   messages: [] as AIMessage[],
   isLoadingHistory: false,
-  addMessage: vi.fn(async () => {}),
+  addMessage: vi.fn(
+    async (_message: Omit<AIMessage, 'id' | 'createdAt'>, _sourceId?: string) => {},
+  ),
   startNotebookChat: vi.fn(async () => 'implicit-chat'),
   clearActiveConversation: vi.fn(),
 }));
@@ -30,6 +33,7 @@ vi.stubGlobal(
   },
 );
 Element.prototype.scrollIntoView = () => {};
+Element.prototype.scrollTo = () => {};
 
 vi.mock('@/hooks/useTranslation', () => ({
   useTranslation: () => (value: string) => value,
@@ -52,17 +56,18 @@ vi.mock('@/store/readerStore', () => ({
 }));
 vi.mock('@/store/readerProgressStore', () => ({ useBookProgress: () => null }));
 vi.mock('@/store/aiChatStore', () => ({
-  useAIChatStore: () => ({
-    activeConversationId: chat.activeConversationId,
-    activeConversationBookHash: chat.activeConversationBookHash,
-    currentBookHash: chat.currentBookHash,
-    messages: chat.messages,
-    isLoadingHistory: chat.isLoadingHistory,
-    addMessage: chat.addMessage,
-    startNotebookChat: chat.startNotebookChat,
-    setActiveConversation: async () => {},
-    clearActiveConversation: chat.clearActiveConversation,
-  }),
+  useAIChatStore: (select = (state: unknown) => state) =>
+    select({
+      activeConversationId: chat.activeConversationId,
+      activeConversationBookHash: chat.activeConversationBookHash,
+      currentBookHash: chat.currentBookHash,
+      messages: chat.messages,
+      isLoadingHistory: chat.isLoadingHistory,
+      addMessage: chat.addMessage,
+      startNotebookChat: chat.startNotebookChat,
+      setActiveConversation: async () => {},
+      clearActiveConversation: chat.clearActiveConversation,
+    }),
 }));
 vi.mock('@/services/ai', () => ({
   aiLogger: { rag: { indexError: () => {} } },
@@ -101,6 +106,8 @@ afterEach(() => {
   chat.messages = [];
   chat.isLoadingHistory = false;
   chat.addMessage.mockClear();
+  chat.run.mockClear();
+  chat.indexBook.mockClear();
   chat.startNotebookChat.mockClear();
   chat.clearActiveConversation.mockClear();
   book.data = null;
@@ -116,6 +123,130 @@ const send = async (text: string) => {
   await waitFor(() => expect(messageBox().closest('form')?.dataset['empty']).toBe('false'));
   fireEvent.keyDown(messageBox(), { key: 'Enter', code: 'Enter' });
 };
+
+it('sends a book comment from a draft with no index or main question, and saves the snapshot', async () => {
+  book.indexed = false;
+  chat.activeConversationId = null;
+  const annotation = {
+    id: 'q',
+    source: {
+      kind: 'book' as const,
+      bookHash: 'book',
+      cfi: 'epubcfi(/6/2)',
+      section: 0,
+      chapter: 'Pages',
+    },
+    comment: 'What happened?',
+    text: 'MATCH-8974',
+    before: '',
+    after: '',
+    scope: 'smart' as const,
+  };
+  function AddQuote() {
+    const { save } = useBookDraft('book-1', false);
+    return <button onClick={() => save(annotation)}>Draft</button>;
+  }
+  render(
+    <>
+      <AddQuote />
+      <AIAssistant bookKey='book-1' />
+    </>,
+  );
+  await screen.findByText('Start Indexing');
+  fireEvent.click(screen.getByText('Draft'));
+  await screen.findByPlaceholderText('Ask about this book...');
+  expect(chat.run).not.toHaveBeenCalled();
+  fireEvent.click(await screen.findByRole('button', { name: 'Send' }));
+  await screen.findByText('Ready to read');
+  expect(chat.run).toHaveBeenCalledWith(
+    expect.objectContaining({
+      messages: expect.arrayContaining([
+        expect.objectContaining({
+          metadata: expect.objectContaining({
+            custom: expect.objectContaining({ annotations: [annotation] }),
+          }),
+        }),
+      ]),
+    }),
+  );
+  await waitFor(() =>
+    expect(chat.addMessage.mock.calls[0]?.[0]).toMatchObject({ annotations: [annotation] }),
+  );
+  expect(chat.indexBook).not.toHaveBeenCalled();
+});
+it('restores an unindexed thread and follows the original runtime id after storage assigned new ids', async () => {
+  book.indexed = false;
+  chat.messages = [
+    {
+      id: 'persisted',
+      sourceId: 'runtime-id',
+      role: 'assistant',
+      content: 'A bright flower.',
+      conversationId: 'saved-chat',
+      createdAt: 1,
+    },
+    {
+      id: 'q2',
+      role: 'user',
+      content: '',
+      conversationId: 'saved-chat',
+      createdAt: 2,
+      annotations: [
+        {
+          id: 'quote2',
+          text: 'bright',
+          comment: 'Meaning?',
+          scope: 'smart',
+          before: 'A ',
+          after: ' flower.',
+          source: { kind: 'message', role: 'assistant', messageId: 'runtime-id' },
+        },
+      ],
+    },
+  ];
+  render(<AIAssistant bookKey='book-3' />);
+  const locate = await screen.findByRole('button', { name: 'Go to source' });
+  expect(screen.queryByText('Start Indexing')).toBeNull();
+  fireEvent.click(locate);
+  await waitFor(() => expect(document.getSelection()?.toString()).toBe('bright'));
+  expect(chat.run).not.toHaveBeenCalled();
+});
+it('quotes selected AI text with an independent comment before sending', async () => {
+  chat.messages = [
+    {
+      id: 's1',
+      role: 'assistant',
+      content: 'A violet flower.',
+      conversationId: 'saved-chat',
+      createdAt: 1,
+    },
+  ];
+  render(<AIAssistant bookKey='book-2' />);
+  const text = (await screen.findByText('A violet flower.')).firstChild!;
+  const r = document.createRange();
+  r.setStart(text, 2);
+  r.setEnd(text, 8);
+  Object.defineProperty(r, 'getBoundingClientRect', { value: () => new DOMRect(2, 50, 40, 14) });
+  const selection = document.getSelection()!;
+  selection.removeAllRanges();
+  selection.addRange(r);
+  fireEvent(document, new Event('selectionchange'));
+  fireEvent.click(await screen.findByRole('button', { name: 'Add to chat' }));
+  const input = screen.getByPlaceholderText('Ask about this selection…');
+  fireEvent.change(input, { target: { value: 'Why purple?' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Add to chat' }));
+  expect(chat.run).not.toHaveBeenCalled();
+  await send('Explain');
+  await screen.findByText('Ready to read');
+  await waitFor(() =>
+    expect(chat.addMessage.mock.calls[0]?.[0]).toMatchObject({
+      content: 'Explain',
+      annotations: [
+        { text: 'violet', comment: 'Why purple?', source: { role: 'assistant', messageId: 's1' } },
+      ],
+    }),
+  );
+});
 
 it('shows the message box for a saved conversation with no messages yet', async () => {
   render(<AIAssistant bookKey='book-1' />);

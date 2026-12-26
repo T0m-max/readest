@@ -110,6 +110,8 @@ export interface AIConversation {
 
 // single message in an AI conversation
 export interface AIMessage {
+  annotations?: import('./chatAnnotations').ChatAnnotation[];
+  sourceId?: string;
   id: string;
   conversationId: string;
   role: 'user' | 'assistant';

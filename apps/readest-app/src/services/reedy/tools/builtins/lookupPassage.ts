@@ -23,6 +23,7 @@ const inputSchema = z.object({
 });
 
 export interface LookupPassageDeps {
+  maxPosition?: () => number | undefined;
   bookHash: string;
   retriever: BookRetriever;
   activeEmbeddingModel: EmbeddingModel;
@@ -52,11 +53,15 @@ export function createLookupPassageTool(
     inputSchema,
     async run(args) {
       const parsed = inputSchema.parse(args);
+      const bound = deps.maxPosition?.();
       const res = await deps.retriever.search({
         bookHash: deps.bookHash,
         query: parsed.query,
         k: parsed.topK,
-        spoilerBoundPosition: parsed.spoilerBoundPosition,
+        spoilerBoundPosition:
+          bound === undefined
+            ? parsed.spoilerBoundPosition
+            : Math.min(bound, parsed.spoilerBoundPosition ?? bound),
         activeEmbeddingModel: deps.activeEmbeddingModel,
       });
       return {

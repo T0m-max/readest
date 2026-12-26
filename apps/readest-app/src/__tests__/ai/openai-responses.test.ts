@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { annotationTurn } from '@/services/ai/chatAnnotations';
 import { generateText, stepCountIs, tool } from 'ai';
 import { z } from 'zod';
 import { beforeEach, expect, test, vi } from 'vitest';
@@ -47,6 +48,58 @@ const message = {
 beforeEach(() => {
   send.mockReset();
   vi.mocked(findCustomTranslator).mockReturnValue(translator);
+});
+
+test('sends numbered comments and replays only the requested source in a Responses tool round trip', async () => {
+  const turn = annotationTurn(
+    'Compare',
+    ['First', 'Second'].map((text, i) => ({
+      id: String(i),
+      text,
+      comment: 'Check ' + text,
+      before: '',
+      after: '',
+      scope: 'smart',
+      source: { kind: 'message', role: 'assistant', messageId: 'm' + i },
+    })),
+    false,
+    async (n) => ({ before: 'SECRET-' + n.id, after: '' }),
+  );
+  send
+    .mockResolvedValueOnce(
+      respond({
+        type: 'function_call',
+        id: 'fc_quote',
+        call_id: 'call_quote',
+        name: 'readAnnotation',
+        arguments: JSON.stringify({ number: 2, query: '' }),
+      }),
+    )
+    .mockResolvedValueOnce(respond(message));
+  const result = await generateText({
+    model: createReedyModels(settings).chat.getLanguageModel(),
+    system: turn.instruction,
+    prompt: turn.content,
+    tools: turn.tools,
+    stopWhen: stepCountIs(2),
+  });
+  expect(result.text).toBe('Answer');
+  expect(request().tools).toEqual([
+    expect.objectContaining({
+      name: 'readAnnotation',
+      parameters: expect.objectContaining({ required: ['number', 'query'] }),
+    }),
+  ]);
+  expect(JSON.stringify(request().input)).toContain('Check Second');
+  expect(JSON.stringify(request().input)).not.toContain('SECRET-');
+  expect(request(1).input).toContainEqual(
+    expect.objectContaining({
+      type: 'function_call_output',
+      call_id: 'call_quote',
+      output: expect.stringContaining('SECRET-1'),
+    }),
+  );
+  expect(JSON.stringify(request(1).input)).not.toContain('SECRET-0');
 });
 
 test('Reedy uses the selected GPT and replays reasoning and tool results without stored responses', async () => {

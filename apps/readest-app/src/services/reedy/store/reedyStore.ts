@@ -1,3 +1,4 @@
+import type { ChatAnnotation } from '@/services/ai/chatAnnotations';
 import { create } from 'zustand';
 import type { ReedyEvent, ReedyTurnOutput } from '../runtime/events';
 import type { ReedyToolError } from '../runtime/errors';
@@ -39,6 +40,7 @@ export type ReedyMessagePart =
   | { type: 'abort'; partial: boolean };
 
 export interface ReedyUserMessage {
+  annotations?: ChatAnnotation[];
   id: string;
   role: 'user';
   text: string;
@@ -67,7 +69,7 @@ export interface ReedyStoreState {
   abortController: AbortController | null;
 
   // Mutations
-  startUserTurn: (text: string) => void;
+  startUserTurn: (text: string, annotations?: ChatAnnotation[]) => void;
   startAssistantTurn: (assistantMessageId: string, controller: AbortController) => void;
   applyEvent: (event: ReedyEvent) => void;
   finishTurn: () => void;
@@ -80,10 +82,11 @@ export const useReedyStore = create<ReedyStoreState>((set, get) => ({
   activeAssistantMessageId: null,
   abortController: null,
 
-  startUserTurn(text) {
+  startUserTurn(text, annotations) {
     const msg: ReedyUserMessage = {
       id: randomId('user'),
       role: 'user',
+      ...(annotations?.length && { annotations }),
       text,
       createdAt: Date.now(),
     };

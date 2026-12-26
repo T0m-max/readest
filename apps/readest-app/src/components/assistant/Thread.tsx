@@ -1,5 +1,6 @@
 'use client';
 
+import { useTranslation } from '@/hooks/useTranslation';
 import { useEffect, useRef, type FC } from 'react';
 import {
   ActionBarPrimitive,
@@ -10,6 +11,7 @@ import {
   MessagePrimitive,
   ThreadPrimitive,
   useAssistantState,
+  useThreadRuntime,
   useThreadViewport,
   useThread,
 } from '@assistant-ui/react';
@@ -27,6 +29,8 @@ import {
   Trash2Icon,
 } from 'lucide-react';
 
+import { useChatDraft, QuoteText, MessageSelection, QuoteCards } from './ChatAnnotations';
+import type { ChatAnnotation } from '@/services/ai/chatAnnotations';
 import { MarkdownText } from './MarkdownText';
 import { Button } from '@/components/ui/button';
 import {
@@ -163,6 +167,7 @@ export const Thread: FC<ThreadProps> = ({
 
   return (
     <ThreadPrimitive.Root className='bg-base-100 relative flex h-full w-full flex-col items-stretch px-3'>
+      <MessageSelection />
       <LoadingOverlay isVisible={showLoading} />
 
       {!hasActiveConversation && (
@@ -225,21 +230,41 @@ interface ComposerProps {
 }
 
 const Composer: FC<ComposerProps> = ({ onClear, onResetIndex }) => {
-  const isEmpty = useAssistantState((s) => s.composer.isEmpty);
+  const _ = useTranslation();
+  const draft = useChatDraft();
+  const runtime = useThreadRuntime();
+  const text = useAssistantState((s) => s.composer.text);
+  const isEmpty = !text.trim() && !draft.notes.some((n) => n.comment);
   const isRunning = useAssistantState((s) => s.thread.isRunning);
 
   return (
     <ComposerPrimitive.Root
       className='group/composer animate-in fade-in slide-in-from-bottom-2 mx-auto mb-2 w-full duration-300'
+      onSubmit={(e) => {
+        if (!draft.notes.length) return;
+        e.preventDefault();
+        if (isEmpty || isRunning) return;
+        runtime.append({
+          role: 'user',
+          content: [{ type: 'text', text: text.trim() }],
+          metadata: { custom: { annotations: draft.notes } },
+        });
+        runtime.composer.setText('');
+        draft.clear();
+      }}
       data-empty={isEmpty}
       data-running={isRunning}
     >
       <div className='bg-base-200 ring-base-content/10 focus-within:ring-base-content/20 overflow-hidden rounded-2xl shadow-xs ring-1 ring-inset transition-all duration-200'>
+        <QuoteCards />
         <div className='flex items-end gap-0.5 p-1.5'>
           {onClear && (
             <button
               type='button'
-              onClick={onClear}
+              onClick={() => {
+                draft.clear();
+                onClear();
+              }}
               className='text-base-content hover:bg-base-300 mb-0.5 flex size-7 shrink-0 items-center justify-center rounded-full transition-colors'
               aria-label='Clear chat'
             >
@@ -266,16 +291,26 @@ const Composer: FC<ComposerProps> = ({ onClear, onResetIndex }) => {
           />
 
           <div className='bg-base-content text-base-100 relative mb-0.5 size-7 shrink-0 rounded-full'>
-            <ComposerPrimitive.Send className='absolute inset-0 flex items-center justify-center transition-all duration-300 ease-out group-data-[empty=true]/composer:scale-0 group-data-[running=true]/composer:scale-0 group-data-[empty=true]/composer:opacity-0 group-data-[running=true]/composer:opacity-0'>
-              <ArrowUpIcon className='size-3.5' />
-            </ComposerPrimitive.Send>
+            {draft.notes.length > 0 && !isRunning && !isEmpty ? (
+              <button
+                type='submit'
+                aria-label={_('Send')}
+                className='absolute inset-0 flex items-center justify-center'
+              >
+                <ArrowUpIcon className='size-3.5' />
+              </button>
+            ) : (
+              <ComposerPrimitive.Send className='absolute inset-0 flex items-center justify-center transition-all duration-300 ease-out group-data-[empty=true]/composer:scale-0 group-data-[running=true]/composer:scale-0 group-data-[empty=true]/composer:opacity-0 group-data-[running=true]/composer:opacity-0'>
+                <ArrowUpIcon className='size-3.5' />
+              </ComposerPrimitive.Send>
+            )}
 
             <ComposerPrimitive.Cancel className='absolute inset-0 flex items-center justify-center transition-all duration-300 ease-out group-data-[running=false]/composer:scale-0 group-data-[running=false]/composer:opacity-0'>
               <SquareIcon className='size-3' fill='currentColor' />
             </ComposerPrimitive.Cancel>
 
             {/* Placeholder when empty and not running */}
-            <div className='absolute inset-0 flex items-center justify-center transition-all duration-300 ease-out group-data-[empty=false]/composer:scale-0 group-data-[running=true]/composer:scale-0 group-data-[empty=false]/composer:opacity-0 group-data-[running=true]/composer:opacity-0'>
+            <div className='pointer-events-none absolute inset-0 flex items-center justify-center transition-all duration-300 ease-out group-data-[empty=false]/composer:scale-0 group-data-[running=true]/composer:scale-0 group-data-[empty=false]/composer:opacity-0 group-data-[running=true]/composer:opacity-0'>
               <ArrowUpIcon className='size-3.5 opacity-40' />
             </div>
           </div>
@@ -290,13 +325,31 @@ interface AssistantMessageProps {
   onSourceClick?: (source: SourceItem) => void;
 }
 
+const QuotedParts: FC = () => {
+  const id = useAssistantState(
+    (s) => (s.message.metadata.custom['sourceId'] as string) ?? s.message.id,
+  );
+  const role = useAssistantState((s) => s.message.role);
+  const notes = useAssistantState(
+    (s) => s.message.metadata.custom['annotations'] as ChatAnnotation[] | undefined,
+  );
+  return (
+    <>
+      {notes?.length ? <QuoteCards sent={notes} /> : null}
+      <QuoteText id={id} speaker={role === 'assistant' ? 'assistant' : 'user'}>
+        <MessagePrimitive.Parts components={{ Text: MarkdownText }} />
+      </QuoteText>
+    </>
+  );
+};
+
 const AssistantMessage: FC<AssistantMessageProps> = ({ sources = [], onSourceClick }) => {
   return (
     <MessagePrimitive.Root className='group/message animate-in fade-in slide-in-from-bottom-1 relative mx-auto mb-1 flex w-full flex-col pb-0.5 duration-200'>
       <div className='flex flex-col items-start'>
         <div className='w-full max-w-none'>
           <div className='prose prose-xs text-base-content [&_*]:text-base-content! [&_a]:text-primary! [&_code]:text-base-content! select-text text-sm'>
-            <MessagePrimitive.Parts components={{ Text: MarkdownText }} />
+            <QuotedParts />
           </div>
         </div>
 
@@ -386,6 +439,9 @@ const AssistantMessage: FC<AssistantMessageProps> = ({ sources = [], onSourceCli
 };
 
 const UserMessage: FC = () => {
+  const annotated = useAssistantState(
+    (s) => !!(s.message.metadata.custom['annotations'] as ChatAnnotation[] | undefined)?.length,
+  );
   return (
     <MessagePrimitive.Root
       className='group/message animate-in fade-in slide-in-from-bottom-1 relative mx-auto mb-1 flex w-full flex-col pb-0.5 duration-200'
@@ -394,14 +450,16 @@ const UserMessage: FC = () => {
       <div className='flex flex-col items-end'>
         <div className='border-base-content/10 bg-base-200 text-base-content relative max-w-[90%] rounded-2xl rounded-br-md border px-3 py-2'>
           <div className='prose prose-xs text-base-content [&_*]:text-base-content! select-text text-sm'>
-            <MessagePrimitive.Parts components={{ Text: MarkdownText }} />
+            <QuotedParts />
           </div>
         </div>
         <div className='mt-0.5 flex h-6 items-center justify-end gap-0.5'>
           <ActionBarPrimitive.Root className='flex items-center gap-0.5'>
-            <ActionBarPrimitive.Edit className='text-base-content/40 hover:bg-base-200 hover:text-base-content flex size-6 items-center justify-center rounded-full transition-colors'>
-              <PencilIcon className='size-3' />
-            </ActionBarPrimitive.Edit>
+            {!annotated && (
+              <ActionBarPrimitive.Edit className='text-base-content/40 hover:bg-base-200 hover:text-base-content flex size-6 items-center justify-center rounded-full transition-colors'>
+                <PencilIcon className='size-3' />
+              </ActionBarPrimitive.Edit>
+            )}
             <ActionBarPrimitive.Copy className='text-base-content/40 hover:bg-base-200 hover:text-base-content flex size-6 items-center justify-center rounded-full transition-colors'>
               <AssistantIf condition={({ message }) => message.isCopied}>
                 <CheckIcon className='size-3' />

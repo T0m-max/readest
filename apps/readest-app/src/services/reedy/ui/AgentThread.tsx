@@ -27,6 +27,16 @@ export function AgentThread({
   const ref = useRef<VListHandle>(null);
   const [autoScroll, setAutoScroll] = useState(true);
 
+  useEffect(() => {
+    const locate = (event: Event) => {
+      const id = (event as CustomEvent<string>).detail;
+      const index = messages.findIndex((m) => m.id === id || id.startsWith(m.id + ':'));
+      if (index >= 0) ref.current?.scrollToIndex(index, { align: 'center' });
+    };
+    document.addEventListener('readest:locate-message', locate);
+    return () => document.removeEventListener('readest:locate-message', locate);
+  }, [messages]);
+
   // Pin to the bottom whenever the message count grows (new turn, new
   // assistant message, new structural part) AND we're in autoScroll mode.
   useEffect(() => {

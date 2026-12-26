@@ -5,6 +5,10 @@ import type { AppService } from '@/types/system';
 import type { BookDoc } from '@/libs/document';
 import type { AISettings } from '@/services/ai/types';
 import { AgentRuntime } from '../runtime/AgentRuntime';
+import { useChatDraft } from '@/components/assistant/ChatAnnotations';
+import { annotationTurn } from '@/services/ai/chatAnnotations';
+import { annotationReader } from '@/services/ai/annotationSource';
+import { useReaderStore } from '@/store/readerStore';
 import { BookIndexer } from '../retrieval/BookIndexer';
 import { BookRetriever } from '../retrieval/BookRetriever';
 import { ReedyDb } from '../db/ReedyDb';
@@ -74,6 +78,7 @@ export function ReedyAssistant({
   userId = 'local',
   onNavigateToCfi,
 }: ReedyAssistantProps) {
+  const draft = useChatDraft();
   const models = useMemo(() => createReedyModels(aiSettings), [aiSettings]);
 
   // Lazily open reedy.db on first mount. The promise resolves once and
@@ -181,6 +186,8 @@ export function ReedyAssistant({
       createLookupPassageTool({
         bookHash,
         retriever: reedy.retriever,
+        maxPosition: () =>
+          aiSettings.spoilerProtection ? (readingRef.current.pageNumber ?? 0) : undefined,
         activeEmbeddingModel: models.embedding,
       }),
     );
@@ -219,7 +226,7 @@ export function ReedyAssistant({
     ];
 
     return new AgentRuntime({ model: models.chat, tools: reg, layers });
-  }, [reedy, models.chat, models.embedding, bookHash, userId]);
+  }, [reedy, models.chat, models.embedding, bookHash, userId, aiSettings.spoilerProtection]);
 
   const messages = useReedyStore((s) => s.messages);
   const isRunning = useReedyStore((s) => s.isRunning);
@@ -323,14 +330,48 @@ export function ReedyAssistant({
   const handleSend = useCallback(
     (text: string) => {
       if (!runtime) return;
+      const previous = draft.notes.length
+        ? messages.flatMap((m) =>
+            m.role === 'user'
+              ? [{ id: m.id, role: String(m.role), text: m.text }]
+              : m.parts.flatMap((part, i) =>
+                  part.type === 'text'
+                    ? [{ id: m.id + ':' + i, role: String(m.role), text: part.text }]
+                    : [],
+                ),
+          )
+        : [];
+      const annotatedTurn = draft.notes.length
+        ? annotationTurn(
+            text,
+            draft.notes,
+            aiSettings.spoilerProtection,
+            annotationReader(
+              { doc: bookDoc, view: useReaderStore.getState().getView(draft.bookKey), bookHash },
+              previous,
+            ),
+          )
+        : undefined;
       void send({
         sessionId: bookHash,
         bookHash,
         userMessage: text,
+        ...(annotatedTurn && { annotatedTurn, annotations: draft.notes }),
+        history: messages
+          .slice(-10)
+          .map((m) => ({
+            role: m.role,
+            content:
+              m.role === 'user'
+                ? annotationTurn(m.text, m.annotations ?? [], aiSettings.spoilerProtection).content
+                : m.parts.map((p) => (p.type === 'text' ? p.text : '')).join(''),
+          }))
+          .filter((m) => m.content),
         toolAllowlist: activeSkill?.toolAllowlist ?? null,
       });
+      draft.clear();
     },
-    [runtime, send, bookHash, activeSkill],
+    [runtime, send, bookHash, activeSkill, draft, aiSettings.spoilerProtection, bookDoc, messages],
   );
 
   if (!aiSettings.enabled) {
@@ -349,7 +390,7 @@ export function ReedyAssistant({
     );
   }
 
-  if (indexingPhase !== 'indexed') {
+  if (indexingPhase !== 'indexed' && !draft.allowUnindexed) {
     return (
       <IndexingStatus
         status={indexingPhase}

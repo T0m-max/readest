@@ -25,6 +25,7 @@ vi.mock('ai', async (importOriginal) => {
   };
 });
 
+import { annotationTurn } from '@/services/ai/chatAnnotations';
 const { AgentRuntime } = await import('@/services/reedy/runtime/AgentRuntime');
 
 function fakeModel(): ChatModel {
@@ -54,6 +55,49 @@ beforeEach(() => {
 });
 
 describe('AgentRuntime — happy path', () => {
+  it('keeps a quoted answer and its question together and obeys the active skill allowlist', async () => {
+    const runtime = new AgentRuntime({
+      model: fakeModel(),
+      tools: new ToolRegistry(),
+      layers: [createPolicyLayer('You are Reedy.')],
+    });
+    const turn = annotationTurn(
+      '',
+      [
+        {
+          id: 'a',
+          scope: 'smart',
+          text: 'QUOTED',
+          comment: 'VERIFY',
+          before: '',
+          after: '',
+          source: { kind: 'message', role: 'assistant', messageId: 'm4' },
+        },
+      ],
+      false,
+      async () => null,
+    );
+    for (const toolAllowlist of [null, []]) {
+      streamTextMock.mockReturnValue({
+        fullStream: asyncIter([
+          { type: 'finish', finishReason: 'stop', totalUsage: { inputTokens: 1, outputTokens: 1 } },
+        ]),
+      });
+      await drain(
+        runtime.runTurn({
+          sessionId: 's1',
+          bookHash: 'bk1',
+          userMessage: '',
+          annotatedTurn: turn,
+          toolAllowlist,
+        }),
+      );
+      const call = streamTextMock.mock.calls.at(-1)![0];
+      expect(call.messages.at(-1)).toEqual({ role: 'user', content: turn.content });
+      expect(call.system).toContain(turn.instruction);
+      expect(!!call.tools?.readAnnotation).toBe(toolAllowlist === null);
+    }
+  });
   it('emits turn_start → text_delta(s) → finish-step → usage → done for a text-only stream', async () => {
     streamTextMock.mockReturnValue({
       fullStream: asyncIter([

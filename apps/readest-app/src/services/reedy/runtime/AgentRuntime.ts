@@ -19,6 +19,7 @@ export interface RunTurnInput {
   sessionId: string;
   bookHash: string;
   userMessage: string;
+  annotatedTurn?: ReturnType<typeof import('@/services/ai/chatAnnotations').annotationTurn>;
   /**
    * Prior message history to seed the conversation. The runtime adds the
    * user message itself; pass everything before it. Defaults to [].
@@ -134,9 +135,28 @@ export class AgentRuntime {
 
     const messages: ModelMessage[] = [
       ...(input.history ?? []),
-      { role: 'user', content: input.userMessage },
+      { role: 'user', content: input.annotatedTurn?.content ?? input.userMessage },
     ];
 
+    // The live reader selection may have changed since the user saved the quote.
+    // A sentence or selection-only quote must not trigger an implicit whole-book search.
+    const allowed = input.annotatedTurn
+      ? this.opts.tools
+          .list()
+          .map((t) => t.name)
+          .filter(
+            (name) =>
+              name !== 'getSelection' &&
+              (name !== 'lookupPassage' || input.annotatedTurn?.allowBookSearch) &&
+              (input.toolAllowlist == null || input.toolAllowlist.includes(name)),
+          )
+      : input.toolAllowlist;
+    const base = this.buildToolSet(toolCtx, allowed);
+    const tools =
+      input.annotatedTurn &&
+      (!input.toolAllowlist || input.toolAllowlist.includes('readAnnotation'))
+        ? { ...base, ...input.annotatedTurn.tools }
+        : base;
     let lastUsage: { promptTokens: number; completionTokens: number } | undefined;
     let lastFinishReason: ReedyTurnOutput['finishReason'] = 'stop';
     let aborted = false;
@@ -145,9 +165,9 @@ export class AgentRuntime {
     try {
       const result = streamText({
         model: this.opts.model.getLanguageModel(),
-        system: ctx.system,
+        system: ctx.system + (input.annotatedTurn?.instruction ?? ''),
         messages,
-        tools: this.buildToolSet(toolCtx, input.toolAllowlist),
+        tools,
         stopWhen: stepCountIs(this.maxSteps),
         abortSignal: input.signal,
       });

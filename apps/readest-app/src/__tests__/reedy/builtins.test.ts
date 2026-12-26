@@ -115,6 +115,24 @@ describe('lookupPassage (Phase 2.4 wrapper) tool', () => {
     expect(out.passages[0]!.chapter).toBe('Ch1');
   });
 
+  it('caps a missing or model-supplied position at the protected reading position', async () => {
+    const retriever = fakeRetriever({ passages: [], status: 'ok' });
+    const reg = new ToolRegistry();
+    reg.register(
+      createLookupPassageTool({
+        bookHash: 'bk1',
+        retriever,
+        activeEmbeddingModel: model,
+        maxPosition: () => 4,
+      }),
+    );
+    for (const spoilerBoundPosition of [undefined, 999, 1]) {
+      await reg.invoke('lookupPassage', { query: 'q', topK: 3, spoilerBoundPosition }, ctxFor());
+      expect(retriever.search).toHaveBeenLastCalledWith(
+        expect.objectContaining({ spoilerBoundPosition: spoilerBoundPosition === 1 ? 1 : 4 }),
+      );
+    }
+  });
   it('forwards spoilerBoundPosition through to BookRetriever.search', async () => {
     const retriever = fakeRetriever({ passages: [], status: 'ok' });
     const reg = new ToolRegistry();

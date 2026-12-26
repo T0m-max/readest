@@ -75,7 +75,7 @@ const getBlockRange = (doc: Document, el: Element) => {
   return range;
 };
 
-const getTargetHighlight = async (view: TransientHighlightView, target: string) => {
+const getTargetHighlight = async (view: TransientHighlightView, target: string, exact = false) => {
   try {
     const { index, anchor } = view.resolveNavigation(target);
     const content = await getRenderedContent(view, index);
@@ -89,6 +89,7 @@ const getTargetHighlight = async (view: TransientHighlightView, target: string) 
       return range ? { doc, overlayer, range } : null;
     }
     const range = resolved;
+    if (exact) return { doc, overlayer, range };
     const bounds = getSentenceBounds(range);
     if (!bounds) return { doc, overlayer, range };
 
@@ -111,8 +112,9 @@ export const showTransientHighlight = async (
   viewSettings:
     | (Pick<ViewSettings, 'isEink' | 'isColorEink'> & Partial<Pick<ViewSettings, 'vertical'>>)
     | null,
+  exact = false,
 ) => {
-  const highlight = await getTargetHighlight(view, target);
+  const highlight = await getTargetHighlight(view, target, exact);
   if (!highlight) return null;
   const { doc, overlayer, range } = highlight;
   overlayer.remove(HIGHLIGHT_KEY);

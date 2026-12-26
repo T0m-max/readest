@@ -1,0 +1,513 @@
+'use client';
+
+import {
+  createContext,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react';
+import { createPortal } from 'react-dom';
+import { create } from 'zustand';
+import { Check, MessageSquareQuote, LocateFixed, X } from 'lucide-react';
+import { useTranslation } from '@/hooks/useTranslation';
+import { useAIChatStore } from '@/store/aiChatStore';
+import {
+  captureAnnotation,
+  resolveQuote,
+  type ChatAnnotation,
+} from '@/services/ai/chatAnnotations';
+
+type Anchor = Pick<DOMRect, 'top' | 'bottom' | 'left' | 'right'>;
+export type PendingQuote = { note: ChatAnnotation; rect: Anchor };
+const empty: ChatAnnotation[] = [];
+const useDrafts = create<Record<string, ChatAnnotation[]>>(() => ({}));
+const Scope = createContext({ bookKey: '', address: '', allowUnindexed: false });
+
+function useAddress(bookKey: string, agent: boolean) {
+  const conversation = useAIChatStore((s) =>
+    (s.activeConversationBookHash ?? s.currentBookHash) === bookKey.split('-')[0]
+      ? s.activeConversationId
+      : null,
+  );
+  return JSON.stringify([bookKey, agent ? 'agent' : conversation]);
+}
+
+function useNotes(address: string) {
+  const notes = useDrafts((s) => s[address] ?? empty);
+  const update = (next: ChatAnnotation[]) => useDrafts.setState({ [address]: next });
+  const save = (note: ChatAnnotation) => {
+    const current = useDrafts.getState()[address] ?? empty;
+    update(
+      current.some((n) => n.id === note.id)
+        ? current.map((n) => (n.id === note.id ? note : n))
+        : [...current, note],
+    );
+  };
+  return {
+    notes,
+    save,
+    remove: (id: string) => update(notes.filter((n) => n.id !== id)),
+    clear: () => update([]),
+  };
+}
+
+export function useBookDraft(bookKey: string, agent: boolean) {
+  return useNotes(useAddress(bookKey, agent));
+}
+
+export function useChatDraft() {
+  const scope = useContext(Scope);
+  return { ...scope, ...useNotes(scope.address) };
+}
+
+export function ChatScope({
+  bookKey,
+  agent,
+  children,
+}: {
+  bookKey: string;
+  agent: boolean;
+  children: ReactNode;
+}) {
+  const address = useAddress(bookKey, agent);
+  const { notes } = useNotes(address);
+  const [opened, setOpened] = useState('');
+  useEffect(() => {
+    if (notes.length) setOpened(address);
+  }, [notes.length, address]);
+  const saved = useAIChatStore(
+    (s) =>
+      !agent &&
+      !!s.activeConversationId &&
+      (s.activeConversationBookHash ?? s.currentBookHash) === bookKey.split('-')[0] &&
+      s.messages.some((m) => m.annotations?.length),
+  );
+  return (
+    <Scope.Provider
+      value={{ bookKey, address, allowUnindexed: !!notes.length || opened === address || !!saved }}
+    >
+      {children}
+    </Scope.Provider>
+  );
+}
+
+// Measure after layout and again when a phone keyboard changes the visible viewport.
+export function QuoteEditor({
+  pending,
+  onClose,
+  onSave,
+}: {
+  pending: PendingQuote;
+  onClose: () => void;
+  onSave: (note: ChatAnnotation) => void;
+}) {
+  const _ = useTranslation();
+  const [text, setText] = useState(pending.note.comment);
+  const [scope, setScope] = useState(pending.note.scope);
+  const ref = useRef<HTMLFormElement>(null);
+  const input = useRef<HTMLTextAreaElement>(null);
+  useLayoutEffect(() => {
+    const el = ref.current!;
+    const place = () => {
+      const { rect } = pending;
+      const vp = window.visualViewport;
+      const top = vp?.offsetTop ?? 0;
+      const h = vp?.height ?? window.innerHeight;
+      const width = vp?.width ?? window.innerWidth;
+      el.style.maxHeight = Math.max(80, h - 24) + 'px';
+      const y = rect.top - el.offsetHeight - 10;
+      el.style.top =
+        Math.max(
+          top + 10,
+          Math.min(top + h - el.offsetHeight - 10, y >= top + 10 ? y : rect.bottom + 10),
+        ) + 'px';
+      el.style.left =
+        Math.max(
+          10,
+          Math.min(width - el.offsetWidth - 10, (rect.left + rect.right - el.offsetWidth) / 2),
+        ) + 'px';
+    };
+    place();
+    input.current?.focus({ preventScroll: true });
+    window.addEventListener('resize', place);
+    window.visualViewport?.addEventListener('resize', place);
+    return () => {
+      window.removeEventListener('resize', place);
+      window.visualViewport?.removeEventListener('resize', place);
+    };
+  }, [pending]);
+  return createPortal(
+    <div
+      className='pointer-events-auto fixed inset-0 z-[10000]'
+      onPointerDown={(e) => {
+        e.stopPropagation();
+        if (e.target === e.currentTarget) onClose();
+      }}
+      onClick={(e) => e.stopPropagation()}
+      onKeyDown={(e) => {
+        e.stopPropagation();
+        if (e.key === 'Escape' && !e.nativeEvent.isComposing) onClose();
+      }}
+    >
+      <form
+        ref={ref}
+        role='dialog'
+        aria-label={_('Add to chat')}
+        className='bg-base-100 text-base-content border-base-content/15 eink-bordered fixed flex w-80 max-w-[calc(100vw-20px)] flex-col gap-2 overflow-auto rounded-2xl border p-3 shadow-lg'
+        onSubmit={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          onSave({ ...pending.note, scope, comment: text.trim() });
+          onClose();
+        }}
+      >
+        <blockquote className='border-base-content/30 text-base-content/70 max-h-24 shrink-0 overflow-auto border-s-2 ps-2 text-xs whitespace-pre-wrap select-text'>
+          {pending.note.text}
+        </blockquote>
+        <textarea
+          ref={input}
+          className='placeholder:text-base-content/45 min-h-14 resize-none bg-transparent text-sm outline-none'
+          rows={3}
+          placeholder={_('Ask about this selection…')}
+          aria-label={_('Ask about this selection…')}
+          value={text}
+          onChange={(e) => setText(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+              e.preventDefault();
+              ref.current?.requestSubmit();
+            }
+          }}
+        />
+        <div className='flex items-center gap-1.5'>
+          <select
+            aria-label={_('Quote context')}
+            className='select select-xs eink-bordered me-auto max-w-[65%] text-xs'
+            value={scope}
+            onChange={(e) => setScope(e.target.value as ChatAnnotation['scope'])}
+          >
+            <option value='smart'>{_('Smart context')}</option>
+            <option value='paragraph'>{_('Nearby paragraphs')}</option>
+            <option value='sentence'>{_('Current sentence')}</option>
+            <option value='selection'>{_('Selection only')}</option>
+          </select>
+          <button
+            className='btn btn-circle btn-ghost btn-sm eink-bordered'
+            type='button'
+            onClick={onClose}
+            aria-label={_('Cancel')}
+          >
+            <X size={15} />
+          </button>
+          <button
+            className='btn btn-circle btn-contrast btn-sm'
+            type='submit'
+            aria-label={_('Add to chat')}
+          >
+            <Check size={16} />
+          </button>
+        </div>
+      </form>
+    </div>,
+    document.body,
+  );
+}
+
+// Draw over the source without modifying the book DOM or the selected Markdown.
+export function QuoteMarker({
+  number,
+  measure,
+  host,
+}: {
+  number: number;
+  measure: () => Anchor | null;
+  host?: HTMLElement | null;
+}) {
+  const ref = useRef<HTMLSpanElement>(null);
+  useLayoutEffect(() => {
+    const el = ref.current!;
+    let frame = 0;
+    const place = () => {
+      frame = 0;
+      const rect = measure();
+      const bounds = host?.getBoundingClientRect();
+      if (
+        !rect ||
+        rect.right <= 0 ||
+        rect.top >= innerHeight ||
+        rect.top < 0 ||
+        rect.left >= innerWidth ||
+        (bounds &&
+          (rect.right < bounds.left ||
+            rect.left > bounds.right ||
+            rect.top < bounds.top ||
+            rect.top > bounds.bottom))
+      ) {
+        el.hidden = true;
+        return;
+      }
+      el.hidden = false;
+      el.style.top = Math.max(0, rect.top - 14) + 'px';
+      el.style.left = Math.min(innerWidth - 21, rect.right - 5) + 'px';
+    };
+    const schedule = () => {
+      if (!frame) frame = requestAnimationFrame(place);
+    };
+    schedule();
+    window.addEventListener('resize', schedule);
+    document.addEventListener('scroll', schedule, true);
+    host?.addEventListener('relocate', schedule);
+    const observer = new ResizeObserver(schedule);
+    if (host) observer.observe(host);
+    return () => {
+      cancelAnimationFrame(frame);
+      window.removeEventListener('resize', schedule);
+      document.removeEventListener('scroll', schedule, true);
+      host?.removeEventListener('relocate', schedule);
+      observer.disconnect();
+    };
+  }, [measure, host]);
+  return createPortal(
+    <span
+      hidden
+      aria-hidden='true'
+      data-quote-number={number}
+      ref={ref}
+      className='pointer-events-none bg-primary text-primary-content ring-base-100 fixed z-30 min-w-5 rounded-full px-1 text-center text-xs leading-5 font-medium ring-1 select-none'
+    >
+      {number}
+    </span>,
+    document.body,
+  );
+}
+
+export function QuoteText({
+  id,
+  speaker,
+  children,
+}: {
+  id: string;
+  speaker: 'assistant' | 'user';
+  children: ReactNode;
+}) {
+  const { address, notes } = useChatDraft();
+  const ref = useRef<HTMLDivElement>(null);
+  return (
+    <div
+      ref={ref}
+      className='min-w-0 select-text'
+      data-quote-id={id}
+      data-quote-role={speaker}
+      data-quote-scope={address}
+    >
+      {children}
+      {notes.map((n, i) =>
+        n.source.kind === 'message' && n.source.messageId === id && n.source.role === speaker ? (
+          <QuoteMarker
+            key={n.id}
+            number={i + 1}
+            host={ref.current}
+            measure={() => {
+              const root = ref.current;
+              const r = root && resolveQuote(root, n);
+              return r?.getClientRects?.()[0] ?? null;
+            }}
+          />
+        ) : null,
+      )}
+    </div>
+  );
+}
+
+// Jumping back to an existing quote should not open a new selection menu.
+const locatedRanges = new WeakSet<Range>();
+
+// One listener per notebook, including mobile selection-handle changes.
+export function MessageSelection() {
+  const _ = useTranslation();
+  const { address, save } = useChatDraft();
+  const [pick, setPick] = useState<PendingQuote | null>(null);
+  const [edit, setEdit] = useState<PendingQuote | null>(null);
+  useEffect(() => {
+    if (!address || edit) return;
+    const onChange = () => {
+      const sel = document.getSelection();
+      const range = sel?.rangeCount && !sel.isCollapsed ? sel.getRangeAt(0) : null;
+      const start = range?.startContainer;
+      const root = (
+        start?.nodeType === 1 ? (start as Element) : start?.parentElement
+      )?.closest<HTMLElement>('[data-quote-id]');
+      if (
+        !root ||
+        !range ||
+        locatedRanges.has(range) ||
+        root.dataset['quoteScope'] !== address ||
+        !root.contains(range.endContainer) ||
+        !range.toString().trim()
+      )
+        return setPick(null);
+      const note = captureAnnotation(
+        range,
+        {
+          kind: 'message',
+          role: root.dataset['quoteRole'] === 'assistant' ? 'assistant' : 'user',
+          messageId: root.dataset['quoteId']!,
+        },
+        root,
+      );
+      setPick({ note, rect: range.getBoundingClientRect?.() ?? root.getBoundingClientRect() });
+    };
+    const hide = () => setPick(null);
+    document.addEventListener('selectionchange', onChange);
+    document.addEventListener('scroll', hide, true);
+    return () => {
+      document.removeEventListener('selectionchange', onChange);
+      document.removeEventListener('scroll', hide, true);
+    };
+  }, [address, edit]);
+  if (edit) return <QuoteEditor pending={edit} onSave={save} onClose={() => setEdit(null)} />;
+  if (!pick) return null;
+  const { rect } = pick;
+  return createPortal(
+    <button
+      type='button'
+      className='btn btn-sm bg-base-100 text-base-content eink-bordered fixed z-[9999] gap-1 rounded-full shadow-md'
+      style={{
+        left: Math.max(8, Math.min(innerWidth - 155, rect.left)),
+        top: rect.top > 48 ? rect.top - 42 : rect.bottom + 6,
+      }}
+      onPointerDown={(e) => e.preventDefault()}
+      onClick={() => {
+        setEdit(pick);
+        setPick(null);
+      }}
+    >
+      <MessageSquareQuote size={15} />
+      {_('Add to chat')}
+    </button>,
+    document.body,
+  );
+}
+
+export function QuoteCards({ sent }: { sent?: ChatAnnotation[] }) {
+  const _ = useTranslation();
+  const { bookKey, notes, save, remove, address } = useChatDraft();
+  const [edit, setEdit] = useState<PendingQuote | null>(null);
+  const [detail, setDetail] = useState('');
+  const [missing, setMissing] = useState('');
+  const items = sent ?? notes;
+  if (!items.length) return null;
+  const locate = async (note: ChatAnnotation) => {
+    const s = note.source;
+    setMissing('');
+    try {
+      if (s.kind === 'book') {
+        const { jumpToQuote } = await import('@/services/ai/jumpToQuote');
+        if (await jumpToQuote(bookKey, note)) return;
+      } else {
+        const find = () =>
+          Array.from(document.querySelectorAll<HTMLElement>('[data-quote-id]')).find(
+            (el) => el.dataset['quoteScope'] === address && el.dataset['quoteId'] === s.messageId,
+          );
+        if (!find()) {
+          document.dispatchEvent(
+            new CustomEvent('readest:locate-message', { detail: s.messageId }),
+          );
+          await new Promise<void>((resolve) =>
+            requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+          );
+        }
+        const root = find();
+        const range = root && resolveQuote(root, note);
+        if (root && range) {
+          root.scrollIntoView({ block: 'center' });
+          const sel = document.getSelection();
+          sel?.removeAllRanges();
+          locatedRanges.add(range);
+          sel?.addRange(range);
+          return;
+        }
+      }
+    } catch {
+      /* The book or the original message may no longer be available. */
+    }
+    setMissing(note.id);
+    setDetail(note.id);
+  };
+  return (
+    <>
+      <div className='flex max-w-full gap-1.5 overflow-x-auto p-1.5'>
+        {items.map((n, i) => (
+          <div
+            key={n.id}
+            className='border-base-content/15 bg-base-100 eink-bordered flex w-48 max-w-full shrink-0 items-start rounded-xl border p-1.5 text-xs'
+          >
+            <button
+              type='button'
+              className='min-w-0 flex-1 text-start'
+              onClick={(e) =>
+                sent
+                  ? setDetail(detail === n.id ? '' : n.id)
+                  : setEdit({ note: n, rect: e.currentTarget.getBoundingClientRect() })
+              }
+            >
+              <span className='block truncate font-medium'>
+                {i + 1}.{' '}
+                {n.comment ||
+                  (n.source.kind === 'book'
+                    ? n.source.chapter
+                    : n.source.role === 'assistant'
+                      ? _('AI answer')
+                      : _('Your message'))}
+              </span>
+              <span className='text-base-content/60 block truncate'>{n.text}</span>
+            </button>
+            <button
+              type='button'
+              className='btn btn-ghost btn-xs btn-circle'
+              aria-label={_('Go to source')}
+              onClick={() => void locate(n)}
+            >
+              <LocateFixed size={13} />
+            </button>
+            {!sent && (
+              <button
+                type='button'
+                className='btn btn-ghost btn-xs btn-circle'
+                aria-label={_('Remove quote')}
+                onClick={() => remove(n.id)}
+              >
+                <X size={13} />
+              </button>
+            )}
+          </div>
+        ))}
+      </div>
+      {items
+        .filter((n) => n.id === detail)
+        .map((n) => (
+          <div
+            key={n.id}
+            className='max-h-36 overflow-auto px-2 pb-2 text-xs whitespace-pre-wrap select-text'
+          >
+            <b>
+              {n.source.kind === 'book'
+                ? n.source.chapter
+                : n.source.role === 'assistant'
+                  ? _('AI answer')
+                  : _('Your message')}
+            </b>
+            <blockquote className='my-1 border-s-2 ps-2'>{n.text}</blockquote>
+            {n.comment}
+            {missing === n.id && (
+              <p role='status'>{_('Original location unavailable. Showing saved text.')}</p>
+            )}
+          </div>
+        ))}
+      {edit && <QuoteEditor pending={edit} onClose={() => setEdit(null)} onSave={save} />}
+    </>
+  );
+}

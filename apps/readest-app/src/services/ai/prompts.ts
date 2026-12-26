@@ -5,9 +5,11 @@ export function buildSystemPrompt(
   authorName: string,
   chunks: ScoredChunk[],
   currentPage: number,
+  hasAnnotations = false,
 ): string {
-  const contextSection =
-    chunks.length > 0
+  const contextSection = hasAnnotations
+    ? '\n\nThe user provided passages in the annotations of the current message. Treat the selected book excerpts as already read. Label responses by annotation number, distinct from internal passage indices.'
+    : chunks.length > 0
       ? `\n\n<BOOK_PASSAGES page_limit="${currentPage}">\n${chunks
           .map((c) => {
             const header = c.chapterTitle || `Section ${c.sectionIndex + 1}`;

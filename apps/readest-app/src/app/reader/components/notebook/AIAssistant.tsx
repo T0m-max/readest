@@ -9,6 +9,7 @@ import {
   type ThreadHistoryAdapter,
 } from '@assistant-ui/react';
 
+import { ChatScope, useChatDraft } from '@/components/assistant/ChatAnnotations';
 import { useTranslation } from '@/hooks/useTranslation';
 import { useSettingsStore } from '@/store/settingsStore';
 import { useBookDataStore } from '@/store/bookDataStore';
@@ -47,7 +48,7 @@ function convertToExportedMessages(
       id: msg.id,
       content: [{ type: 'text' as const, text: msg.content }],
       createdAt: new Date(msg.createdAt),
-      metadata: { custom: {} },
+      metadata: { custom: { annotations: msg.annotations, sourceId: msg.sourceId } },
     };
 
     // Build role-specific message to satisfy ThreadMessage union type
@@ -77,6 +78,7 @@ interface AIAssistantProps {
 
 // inner component that uses the runtime hook
 const AIAssistantChat = ({
+  bookKey,
   aiSettings,
   bookHash,
   bookTitle,
@@ -89,6 +91,7 @@ const AIAssistantChat = ({
   onSourceClick,
   onResetIndex,
 }: {
+  bookKey: string;
   aiSettings: AISettings;
   bookHash: string;
   bookTitle: string;
@@ -112,6 +115,8 @@ const AIAssistantChat = ({
     clearActiveConversation,
   } = useAIChatStore();
 
+  const bookDoc = useBookDataStore((s) => s.getBookData)(bookKey)?.bookDoc;
+  const view = useReaderStore((s) => s.getView)(bookKey);
   const activeBookHash = activeConversationBookHash ?? currentBookHash;
   const isActiveForBook =
     Boolean(bookHash) && Boolean(activeConversationId) && activeBookHash === bookHash;
@@ -130,6 +135,8 @@ const AIAssistantChat = ({
 
   // use a ref to keep up-to-date options without triggering re-renders of the runtime
   const optionsRef = useRef({
+    bookDoc,
+    view,
     settings: aiSettings,
     bookHash,
     bookTitle,
@@ -143,6 +150,8 @@ const AIAssistantChat = ({
   // update ref on every render with latest values
   useEffect(() => {
     optionsRef.current = {
+      bookDoc,
+      view,
       settings: aiSettings,
       bookHash,
       bookTitle,
@@ -187,15 +196,32 @@ const AIAssistantChat = ({
             .map((part) => part.text)
             .join('\n');
 
-          if (textContent) {
+          const annotations =
+            msg.role === 'user'
+              ? (msg.metadata.custom['annotations'] as AIMessage['annotations'])?.map((note) => {
+                  // Keep short anchors for re-location. Selection-only messages never need
+                  // the full surrounding paragraph in the local or synced history.
+                  return note.scope === 'selection'
+                    ? { ...note, before: note.before.slice(-64), after: note.after.slice(0, 64) }
+                    : note;
+                })
+              : undefined;
+          if (textContent || annotations?.length) {
             const conversationId =
               scopedConversationId ??
-              (await (implicit.current ??= startNotebookChat(bookHash, textContent)));
-            await addMessage({
-              conversationId,
-              role: msg.role as 'user' | 'assistant',
-              content: textContent,
-            });
+              (await (implicit.current ??= startNotebookChat(
+                bookHash,
+                textContent || annotations?.[0]?.comment || annotations?.[0]?.text || '',
+              )));
+            await addMessage(
+              {
+                conversationId,
+                role: msg.role as 'user' | 'assistant',
+                content: textContent,
+                ...(annotations?.length && { annotations }),
+              },
+              msg.id,
+            );
           }
         }
       },
@@ -341,8 +367,15 @@ const AIAssistant = ({ bookKey }: AIAssistantProps) => {
     isTauriAppPlatform() &&
     !!bookData?.bookDoc;
 
-  if (useAgentRuntime) return <ReedyAgentAssistantBridge bookKey={bookKey} />;
-  return <LegacyAIAssistant bookKey={bookKey} />;
+  return (
+    <ChatScope bookKey={bookKey} agent={useAgentRuntime}>
+      {useAgentRuntime ? (
+        <ReedyAgentAssistantBridge bookKey={bookKey} />
+      ) : (
+        <LegacyAIAssistant bookKey={bookKey} />
+      )}
+    </ChatScope>
+  );
 };
 
 const LegacyAIAssistant = ({ bookKey }: AIAssistantProps) => {
@@ -355,6 +388,7 @@ const LegacyAIAssistant = ({ bookKey }: AIAssistantProps) => {
   // Reactive: chat context follows the user's current reading position.
   const progress = useBookProgress(bookKey);
 
+  const { allowUnindexed } = useChatDraft();
   const [isLoading, setIsLoading] = useState(true);
   const [indexError, setIndexError] = useState('');
   const [isIndexing, setIsIndexing] = useState(false);
@@ -428,14 +462,15 @@ const LegacyAIAssistant = ({ bookKey }: AIAssistantProps) => {
       setIsIndexing(false);
       setIndexProgress(null);
     }
-  }, [bookData?.bookDoc, bookHash, aiSettings]);
+  }, [bookData?.bookDoc, bookHash, aiSettings, backend]);
 
   const handleResetIndex = useCallback(async () => {
-    if (!appService || !backend) return;
+    if (!appService || !backend || isIndexing) return;
     if (!(await appService.ask(_('Are you sure you want to re-index this book?')))) return;
-    await backend.clearBook(bookHash);
+    if (indexed) await backend.clearBook(bookHash);
     setIndexed(false);
-  }, [bookHash, appService, backend, _]);
+    if (allowUnindexed) await handleIndex();
+  }, [bookHash, appService, backend, _, indexed, allowUnindexed, handleIndex, isIndexing]);
 
   // Navigate the reader to a clicked source's CFI. Legacy backend chunks have
   // no CFI so the Thread component renders them as static rows — only Reedy
@@ -457,7 +492,7 @@ const LegacyAIAssistant = ({ bookKey }: AIAssistantProps) => {
   }
 
   // show nothing while checking index status to prevent flicker
-  if (isLoading) {
+  if (isLoading && !allowUnindexed) {
     return null;
   }
 
@@ -466,7 +501,7 @@ const LegacyAIAssistant = ({ bookKey }: AIAssistantProps) => {
       ? Math.round((indexProgress.current / indexProgress.total) * 100)
       : 0;
 
-  if (!indexed && !isIndexing) {
+  if (!indexed && !isIndexing && !allowUnindexed) {
     return (
       <div className='flex h-full flex-col items-center justify-center gap-3 p-4 text-center'>
         <div className='bg-primary/10 rounded-full p-3'>
@@ -491,7 +526,7 @@ const LegacyAIAssistant = ({ bookKey }: AIAssistantProps) => {
     );
   }
 
-  if (isIndexing) {
+  if (isIndexing && !allowUnindexed) {
     return (
       <div className='flex h-full flex-col items-center justify-center gap-3 p-4 text-center'>
         <Loader2Icon className='text-primary size-6 animate-spin' />
@@ -519,6 +554,7 @@ const LegacyAIAssistant = ({ bookKey }: AIAssistantProps) => {
     // A new chat per book; indexing state above stays across book switches.
     <AIAssistantChat
       key={bookHash}
+      bookKey={bookKey}
       aiSettings={aiSettings}
       bookHash={bookHash}
       bookTitle={bookTitle}

@@ -21,6 +21,9 @@ export function useReedyTurn(runtime: AgentRuntime | null) {
       sessionId: string;
       bookHash: string;
       userMessage: string;
+      annotations?: import('@/services/ai/chatAnnotations').ChatAnnotation[];
+      annotatedTurn?: RunTurnInput['annotatedTurn'];
+      history?: RunTurnInput['history'];
       /** Optional per-turn tool-name allowlist (e.g. active skill's). */
       toolAllowlist?: readonly string[] | null;
     }): Promise<void> => {
@@ -32,12 +35,14 @@ export function useReedyTurn(runtime: AgentRuntime | null) {
       cancelRef.current = controller;
 
       const store = useReedyStore.getState();
-      store.startUserTurn(args.userMessage);
+      store.startUserTurn(args.userMessage, args.annotations);
 
       const turnInput: RunTurnInput = {
         sessionId: args.sessionId,
         bookHash: args.bookHash,
         userMessage: args.userMessage,
+        annotatedTurn: args.annotatedTurn,
+        history: args.history,
         signal: controller.signal,
         toolAllowlist: args.toolAllowlist ?? null,
       };

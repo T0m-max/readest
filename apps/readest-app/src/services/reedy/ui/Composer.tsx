@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useState, type KeyboardEvent } from 'react';
+import { QuoteCards, useChatDraft, MessageSelection } from '@/components/assistant/ChatAnnotations';
 import { Send, Square, WandSparkles } from 'lucide-react';
 
 /**
@@ -41,14 +42,16 @@ export function Composer({
   activeSkillId?: string | null;
   onSkillSelect?: (id: string | null) => void;
 }) {
+  const draft = useChatDraft();
+  const hasComment = draft.notes.some((n) => n.comment);
   const [text, setText] = useState('');
 
   const send = useCallback(() => {
     const trimmed = text.trim();
-    if (trimmed.length === 0) return;
+    if (!hasComment && trimmed.length === 0) return;
     onSend(trimmed);
     setText('');
-  }, [text, onSend]);
+  }, [text, onSend, hasComment]);
 
   const handleKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>): void => {
     if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
@@ -64,6 +67,8 @@ export function Composer({
 
   return (
     <div className='reedy-agent-composer border-base-content/10 bg-base-100 flex flex-col gap-2 border-t p-2'>
+      <MessageSelection />
+      <QuoteCards />
       {skills && skills.length > 0 && (
         <div className='flex flex-wrap items-center gap-1'>
           <span className='text-base-content/40 me-1 text-[10px] uppercase'>Skill</span>
@@ -114,7 +119,7 @@ export function Composer({
             type='button'
             className='btn btn-primary btn-sm size-7 min-h-0 rounded-full p-0 disabled:opacity-40'
             onClick={send}
-            disabled={disabled || text.trim().length === 0}
+            disabled={disabled || (!hasComment && text.trim().length === 0)}
             title='Send (⌘/Ctrl + Enter)'
             aria-label='Send'
           >

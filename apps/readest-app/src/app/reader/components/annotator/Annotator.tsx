@@ -20,6 +20,15 @@ import { useBookDataStore } from '@/store/bookDataStore';
 import { getBookProgress, useBookProgress } from '@/store/readerProgressStore';
 import { useSettingsStore } from '@/store/settingsStore';
 import { useReaderStore } from '@/store/readerStore';
+import {
+  QuoteEditor,
+  QuoteMarker,
+  useBookDraft,
+  type PendingQuote,
+} from '@/components/assistant/ChatAnnotations';
+import { captureAnnotation, matchesAnchor } from '@/services/ai/chatAnnotations';
+import { isTauriAppPlatform } from '@/services/environment';
+import { LuMessageSquareQuote } from 'react-icons/lu';
 import { useNotebookStore } from '@/store/notebookStore';
 import { useSidebarStore } from '@/store/sidebarStore';
 import { useDictionaryDockStore } from '@/store/dictionaryDockStore';
@@ -263,7 +272,8 @@ const Annotator: React.FC<{ bookKey: string; contentInsets: Insets; gridInsets?:
   const getView = useReaderStore((s) => s.getView);
   const getViewsById = useReaderStore((s) => s.getViewsById);
   const getViewSettings = useReaderStore((s) => s.getViewSettings);
-  const { setNotebookVisible, setNotebookActiveTab } = useNotebookStore();
+  const { setNotebookVisible, setNotebookActiveTab, isNotebookVisible, notebookActiveTab } =
+    useNotebookStore();
   const { clearBooknotesNav, isSideBarVisible } = useSidebarStore();
   const { listenToNativeTouchEvents } = useDeviceControlStore();
   const { loadCustomDictionaries } = useCustomDictionaryStore();
@@ -472,6 +482,38 @@ const Annotator: React.FC<{ bookKey: string; contentInsets: Insets; gridInsets?:
     canShare,
     isSystemDictionarySupported(),
   );
+  const ai = settings?.aiSettings;
+  const agent =
+    !!appService &&
+    !!bookData?.bookDoc &&
+    !!ai?.reedy?.enabled &&
+    ai.reedy.runtime === 'agent' &&
+    isTauriAppPlatform();
+  const draft = useBookDraft(bookKey, agent);
+  const [pendingQuote, setPendingQuote] = useState<PendingQuote | null>(null);
+  const showChat = () => {
+    useSidebarStore.getState().setSideBarBookKey(bookKey);
+    setNotebookActiveTab('ai');
+    setNotebookVisible(true);
+  };
+  const addToChat = () => {
+    if (!selection?.range || !selection.text) return;
+    const range = selection.range;
+    const cfi =
+      selection.cfi || getView(bookKey)?.getCFI(selection.index, getPdfCfiRange(range)) || '';
+    const note = captureAnnotation(range, {
+      kind: 'book',
+      bookHash: bookKey.split('-')[0] ?? '',
+      section: selection.index,
+      cfi,
+      chapter: getBookProgress(bookKey)?.sectionLabel || bookData.book?.title || '',
+    });
+    const rect = getRangeRectInWebview(range) ?? range.getBoundingClientRect();
+    setPendingQuote({ note: { ...note, text: selection.text }, rect });
+    void suppressNativeSelectionHandles();
+    setShowAnnotPopup(false);
+  };
+  const showChatAction = !!ai?.enabled && toolbarToolTypes.length > 0 && !!selection?.text?.trim();
   const toolbarGroupStarts = getToolbarGroupStarts(
     viewSettings.annotationToolbarItems,
     canShare,
@@ -492,7 +534,7 @@ const Annotator: React.FC<{ bookKey: string; contentInsets: Insets; gridInsets?:
   // The tools that don't fit wrap onto more rows (#8013).
   const toolbarGrid = showsNotes
     ? { rows: 1, columns: 0 }
-    : getToolbarGrid(toolbarToolTypes.length, annotPopupMaxWidth);
+    : getToolbarGrid(toolbarToolTypes.length + Number(showChatAction), annotPopupMaxWidth);
   // One row gives each separator a slot of its own; wrapped rows draw it on
   // the grid line between two tools.
   const toolbarSeparatorsWidth =
@@ -3162,6 +3204,14 @@ const Annotator: React.FC<{ bookKey: string; contentInsets: Insets; gridInsets?:
     })
     .filter((button): button is NonNullable<typeof button> => button !== null);
 
+  if (showChatAction)
+    toolButtons.splice(Math.max(0, toolbarToolTypes.indexOf('annotate') + 1), 0, {
+      tooltipText: _('Add to chat'),
+      Icon: LuMessageSquareQuote,
+      onClick: addToChat,
+      separatorBefore: false,
+    });
+
   // The lookup popups never deselect (handleDictionary / handleTranslation /
   // handleProofread only flip popup flags), so a genuine selection is still
   // live when one closes — return to its toolbar instead of discarding it
@@ -3218,6 +3268,53 @@ const Annotator: React.FC<{ bookKey: string; contentInsets: Insets; gridInsets?:
 
   return (
     <div ref={containerRef} role='toolbar' tabIndex={-1}>
+      {ai?.enabled &&
+        view &&
+        draft.notes.map((n, i) => {
+          const s = n.source;
+          if (s.kind !== 'book' || s.bookHash !== bookKey.split('-')[0]) return null;
+          return (
+            <QuoteMarker
+              key={n.id}
+              number={i + 1}
+              host={view}
+              measure={() => {
+                const page = view.renderer?.getContents().find((c) => c.index === s.section)?.doc;
+                if (!page) return null;
+                try {
+                  const loc = view.resolveCFI(s.cfi);
+                  const r = loc.index === s.section && loc.anchor(page);
+                  return r && matchesAnchor(r, n) ? getRangeRectInWebview(r) : null;
+                } catch {
+                  return null;
+                }
+              }}
+            />
+          );
+        })}
+      {pendingQuote && (
+        <QuoteEditor
+          pending={pendingQuote}
+          onSave={draft.save}
+          onClose={() => {
+            setPendingQuote(null);
+            handleDismissPopupAndSelection();
+          }}
+        />
+      )}
+      {ai?.enabled &&
+        draft.notes.length > 0 &&
+        (!isNotebookVisible || notebookActiveTab !== 'ai') && (
+          <button
+            type='button'
+            onClick={showChat}
+            className='btn btn-sm btn-contrast pointer-events-auto absolute end-4 bottom-16 z-30 gap-1 rounded-full shadow-md'
+            aria-label={_('Open chat')}
+          >
+            <LuMessageSquareQuote size={16} />
+            {_('Open chat')} · {draft.notes.length}
+          </button>
+        )}
       <PageTurnHint bookKey={bookKey} contentInsets={contentInsets} hint={turnHint} />
       <PositionFollowers
         bookKey={bookKey}

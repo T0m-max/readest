@@ -16,7 +16,7 @@ interface AIChatState {
   startNotebookChat: (bookHash: string, title: string) => Promise<string>;
   setActiveConversation: (id: string | null) => Promise<void>;
   createConversation: (bookHash: string, title: string, activate?: boolean) => Promise<string>;
-  addMessage: (message: Omit<AIMessage, 'id' | 'createdAt'>) => Promise<void>;
+  addMessage: (message: Omit<AIMessage, 'id' | 'createdAt'>, sourceId?: string) => Promise<void>;
   deleteConversation: (id: string) => Promise<void>;
   renameConversation: (id: string, title: string) => Promise<void>;
   clearActiveConversation: () => void;
@@ -118,10 +118,11 @@ export const useAIChatStore = create<AIChatState>((set, get) => ({
     return id;
   },
 
-  addMessage: async (message: Omit<AIMessage, 'id' | 'createdAt'>) => {
+  addMessage: async (message: Omit<AIMessage, 'id' | 'createdAt'>, sourceId?: string) => {
     const id = generateId();
     const fullMessage: AIMessage = {
       ...message,
+      ...(sourceId && { sourceId }),
       id,
       createdAt: Date.now(),
     };

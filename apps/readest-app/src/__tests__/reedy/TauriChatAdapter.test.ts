@@ -100,6 +100,95 @@ beforeEach(() => {
 });
 
 describe('TauriChatAdapter wiring (M1.11)', () => {
+  it('delivers annotations without indexing and reads only the quoted previous message', async () => {
+    const backend = fakeLegacy();
+    const adapter = createTauriAdapter(() => ({
+      settings: baseSettings,
+      bookHash: 'bk1',
+      bookTitle: 'Test',
+      authorName: '',
+      currentPage: 1,
+      backend,
+      sourceStore: new ReedySourceStore(),
+    }));
+    const note = {
+      id: 'q1',
+      text: 'WORD-4826',
+      comment: 'Meaning?',
+      scope: 'smart',
+      before: '',
+      after: '',
+      source: { kind: 'message', role: 'assistant', messageId: 'm1' },
+    };
+    await drainRun(
+      adapter.run({
+        messages: [
+          { id: 'm1', role: 'assistant', content: [{ type: 'text', text: 'SENTINEL WORD-4826' }] },
+          {
+            role: 'user',
+            content: [{ type: 'text', text: '' }],
+            metadata: { custom: { annotations: [note] } },
+          },
+        ],
+      } as never) as AsyncIterable<unknown>,
+    );
+    const call = streamTextMock.mock.calls[0]![0] as RunCall;
+    expect(call.messages[1]?.content).toContain('WORD-4826');
+    expect(call.messages[1]?.content).toContain('Meaning?');
+    const tool = call.tools!['readAnnotation'] as {
+      execute: (args: { number: number; query: string }) => Promise<string>;
+    };
+    expect(await tool.execute({ number: 1, query: '' })).toContain('SENTINEL');
+    expect(await tool.execute({ number: 2, query: '' })).not.toContain('SENTINEL');
+    expect(backend.searchForSystemPrompt).not.toHaveBeenCalled();
+  });
+
+  it('keeps search opt-in on smart book quotes and works when the index is unavailable', async () => {
+    const backend = fakeLegacy();
+    const adapter = createTauriAdapter(() => ({
+      settings: baseSettings,
+      bookHash: 'bk1',
+      bookTitle: 'Test',
+      authorName: '',
+      currentPage: 12,
+      backend,
+      sourceStore: new ReedySourceStore(),
+    }));
+    const note = {
+      id: 'q',
+      text: 'North',
+      before: '',
+      after: '',
+      scope: 'smart',
+      comment: 'Elsewhere?',
+      source: { kind: 'book', chapter: 'Ch. 1', bookHash: 'bk1', section: 0, cfi: 'cfi' },
+    };
+    await drainRun(
+      adapter.run({
+        messages: [
+          {
+            role: 'user',
+            content: [{ type: 'text', text: '' }],
+            metadata: { custom: { annotations: [note] } },
+          },
+        ],
+      } as never) as AsyncIterable<unknown>,
+    );
+    const call = streamTextMock.mock.calls[0]![0] as RunCall;
+    expect(call.system).not.toContain('No indexed content');
+    expect(backend.isIndexed).not.toHaveBeenCalled();
+    const tool = call.tools!['lookupPassage'] as {
+      execute: (args: { query: string }) => Promise<unknown>;
+    };
+    expect(await tool.execute({ query: 'North' })).toEqual([]);
+    expect(backend.searchForSystemPrompt).toHaveBeenCalledWith(
+      'North',
+      'bk1',
+      expect.objectContaining({ spoilerBoundPosition: 12 }),
+    );
+    vi.mocked(backend.isIndexed).mockRejectedValueOnce(new Error('offline'));
+    expect(await tool.execute({ query: 'South' })).toContain('unavailable');
+  });
   it('Reedy backend: streamText receives tools.lookupPassage and stopWhen=stepCountIs(3)', async () => {
     const sourceStore = new ReedySourceStore();
     const backend = fakeReedy();

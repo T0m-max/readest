@@ -1,5 +1,6 @@
 'use client';
 
+import { QuoteCards, QuoteText } from '@/components/assistant/ChatAnnotations';
 import { memo } from 'react';
 import type { ReedyMessage, ReedyMessagePart } from '../store/reedyStore';
 import { AssistantTextPart, UserTextPart } from './parts/TextPart';
@@ -27,7 +28,10 @@ export const MessageCard = memo(function MessageCard({
     return (
       <div className='animate-in fade-in mx-auto mb-3 flex w-full justify-end duration-200'>
         <div className='bg-base-200/60 text-base-content max-w-[85%] rounded-lg px-3 py-2 text-sm'>
-          <UserTextPart text={message.text} />
+          {message.annotations?.length ? <QuoteCards sent={message.annotations} /> : null}
+          <QuoteText speaker='user' id={message.id}>
+            <UserTextPart text={message.text} />
+          </QuoteText>
         </div>
       </div>
     );
@@ -36,9 +40,15 @@ export const MessageCard = memo(function MessageCard({
   return (
     <div className='animate-in fade-in mb-4 flex w-full duration-200'>
       <div className='flex w-full min-w-0 flex-col gap-1'>
-        {message.parts.map((part, i) => (
-          <PartDispatcher key={partKey(part, i)} part={part} onSourceClick={onSourceClick} />
-        ))}
+        {message.parts.map((part, i) =>
+          part.type === 'text' ? (
+            <QuoteText key={partKey(part, i)} speaker='assistant' id={message.id + ':' + i}>
+              <AssistantTextPart text={part.text} />
+            </QuoteText>
+          ) : (
+            <PartDispatcher key={partKey(part, i)} part={part} onSourceClick={onSourceClick} />
+          ),
+        )}
         {message.finishReason === 'error' && message.parts.every((p) => p.type !== 'error') && (
           <ErrorPart part={{ type: 'error', kind: 'unknown', message: 'Turn ended in error.' }} />
         )}

@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { annotationSchema } from './chatAnnotations';
 import type { BookDataDestination } from '@/services/sync/bookData/types';
 import { aiStore } from './storage/aiStore';
 import type { AIConversation, BookIndexMeta, TextChunk } from './types';
@@ -20,6 +21,8 @@ const message = z.object({
   conversationId: id,
   role: z.enum(['user', 'assistant']),
   content: z.string(),
+  annotations: z.array(annotationSchema).optional(),
+  sourceId: z.string().optional(),
   createdAt: timestamp,
 });
 const header = z.object({
