@@ -1,3 +1,4 @@
+// @vitest-environment happy-dom
 import { useBookDraft } from '@/components/assistant/ChatAnnotations';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
