@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       build_run_id:
-        description: Successful feature-branch build run ID (all platform jobs must have passed)
+        description: Feature-branch build run ID (verification, Windows and Android must have passed)
         required: true
         type: string
       draft_tag:

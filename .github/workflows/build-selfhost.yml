@@ -52,26 +52,16 @@ jobs:
       - name: Validate preparation and release scripts
         run: node --test scripts/prepare-selfhost.test.mjs scripts/publish-selfhost-release.test.mjs
 
-  desktop:
-    name: ${{ matrix.name }}
+  # Use separate jobs so macOS runner availability cannot delay the first release.
+  windows-x64:
     needs: verify
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: windows-latest
-            name: windows-x64
-            target: x86_64-pc-windows-msvc
-            targets: x86_64-pc-windows-msvc
-            bundles: nsis
-          - os: macos-latest
-            name: macos-universal
-            target: universal-apple-darwin
-            targets: x86_64-apple-darwin,aarch64-apple-darwin
-            bundles: dmg
-    runs-on: ${{ matrix.os }}
+    runs-on: windows-latest
     timeout-minutes: 120
-    steps:
+    env:
+      RUST_TARGETS: x86_64-pc-windows-msvc
+      DESKTOP_TARGET: x86_64-pc-windows-msvc
+      DESKTOP_BUNDLE: nsis
+    steps: &desktop-steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.verify.outputs.commit }}
@@ -85,29 +75,39 @@ jobs:
           cache: pnpm
       - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
         with:
-          targets: ${{ matrix.targets }}
+          targets: ${{ env.RUST_TARGETS }}
       # Cargo checks out Turso's snapshot fixtures, which exceed MAX_PATH.
       - name: Allow long paths in Windows dependency checkouts
         if: runner.os == 'Windows'
         run: git config --global core.longpaths true
       - uses: Swatinem/rust-cache@f0d9c3887740aee45f6153b24b3a6b815192ec16 # v2
         with:
-          key: selfhost-${{ matrix.name }}
+          key: selfhost-${{ github.job }}
       - run: pnpm install --frozen-lockfile
       - run: pnpm --filter @readest/readest-app setup-vendors
       - name: Prepare independent app identity
         run: node apps/readest-app/scripts/prepare-selfhost.mjs
       - name: Build desktop packages
         working-directory: apps/readest-app
-        run: pnpm tauri build --target ${{ matrix.target }} --bundles ${{ matrix.bundles }}
+        run: pnpm tauri build --target ${{ env.DESKTOP_TARGET }} --bundles ${{ env.DESKTOP_BUNDLE }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: readest-selfhost-${{ matrix.name }}
+          name: readest-selfhost-${{ github.job }}
           path: |
             target/**/bundle/nsis/*.exe
             target/**/bundle/dmg/*.dmg
           if-no-files-found: error
           retention-days: 14
+
+  macos-universal:
+    needs: verify
+    runs-on: macos-latest
+    timeout-minutes: 120
+    env:
+      RUST_TARGETS: x86_64-apple-darwin,aarch64-apple-darwin
+      DESKTOP_TARGET: universal-apple-darwin
+      DESKTOP_BUNDLE: dmg
+    steps: *desktop-steps
 
   android:
     needs: verify
@@ -179,26 +179,54 @@ jobs:
           retention-days: 14
 
   publish-release:
-    needs: [verify, desktop, android]
+    needs: [verify, windows-x64, android]
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    outputs:
+      tag: ${{ steps.publish.outputs.tag }}
+    steps:
+      - &checkout-release
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.verify.outputs.commit }}
+          persist-credentials: false
+      - &release-node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v6
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: readest-selfhost-windows-x64
+          path: selfhost-artifacts/readest-selfhost-windows-x64
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: readest-selfhost-android-apk
+          path: selfhost-artifacts/readest-selfhost-android-apk
+      - name: Publish Windows and Android installers
+        id: publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SELFHOST_BUILD_SHA: ${{ needs.verify.outputs.commit }}
+        run: node scripts/publish-selfhost-release.mjs
+
+  publish-macos:
+    needs: [verify, publish-release, macos-universal]
     runs-on: ubuntu-22.04
     timeout-minutes: 30
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ needs.verify.outputs.commit }}
-          persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v6
-        with:
-          node-version: 24
+      - *checkout-release
+      - *release-node
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: readest-selfhost-*
-          path: selfhost-artifacts
-          merge-multiple: false
-      - name: Publish installers to GitHub Release
+          name: readest-selfhost-macos-universal
+          path: selfhost-artifacts/readest-selfhost-macos-universal
+      - name: Attach the universal DMG to the same release
         env:
           GH_TOKEN: ${{ github.token }}
           SELFHOST_BUILD_SHA: ${{ needs.verify.outputs.commit }}
-        run: node scripts/publish-selfhost-release.mjs
+          SELFHOST_RELEASE_TAG: ${{ needs.publish-release.outputs.tag }}
+        run: node scripts/publish-selfhost-release.mjs --macos

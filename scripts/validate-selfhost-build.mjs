@@ -14,7 +14,7 @@ assert.equal(run.event, 'workflow_dispatch');
 assert.equal(run.status, 'completed');
 assert.match(run.head_sha, /^[a-f0-9]{40}$/);
 const { jobs } = api(`repos/${repository}/actions/runs/${runId}/jobs?per_page=100`);
-for (const name of ['verify', 'windows-x64', 'macos-universal', 'android']) {
+for (const name of ['verify', 'windows-x64', 'android']) {
   assert.equal(jobs.find(job => job.name === name)?.conclusion, 'success', `Missing or unsuccessful job: ${name}`);
 }
 fs.appendFileSync(process.env.GITHUB_OUTPUT, `commit=${run.head_sha}\n`);

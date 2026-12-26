@@ -59,22 +59,28 @@ pins its commit before building, and uses that same commit for every platform
 and the release tag. Only the focused self-hosted tests, type/lint checks and
 packaging-script tests run. No iOS job is included.
 
-After every platform succeeds, installers are published directly under
-[GitHub Releases](https://github.com/T0m-max/readest/releases) as a prerelease
-named `selfhost-v<version>-<run number>-<attempt>`. Download the EXE, DMG or APK
-directly from its **Assets** section. Platform prefixes avoid filename
-collisions. `SHA256SUMS` lists the installer checksums. An incomplete
-build is not published, and an upload failure leaves an unpublished draft.
+Windows, Android and macOS build in parallel after verification. As soon as
+Windows and Android succeed, **publish-release** publishes the EXE, APK and
+`SHA256SUMS` under [GitHub Releases](https://github.com/T0m-max/readest/releases).
+The prerelease tag is `selfhost-v<version>-<run number>-<attempt>`. If either
+required package is missing, publication stops.
+
+**publish-macos** waits for both the universal DMG and the published release.
+It attaches the DMG and `SHA256SUMS-macos` to that same tag. If macOS is
+queued, cancelled or fails, the Windows and Android downloads remain available.
+The run may still report a macOS failure. Retry the failed job in the same run
+to add the DMG without rebuilding the other platforms.
 
 GitHub limits each Release asset to less than 2 GiB. Oversized debug APKs are
 published as `.apk.zip`; extract the APK before installation. Compression does
 not change the APK or its signature. Future debug builds omit Rust debug
 information and strip symbols to reduce the package size.
 
-If only publication failed, use **Actions → Recover self-hosted Release
-uploads → Run workflow**, select `feat/self-hosted-server`, and enter the
-original build's numeric run ID and existing draft Release tag. This validates
-all platform jobs and uploads the retained artifacts without recompiling.
+If the initial upload left a draft, the separate **Recover self-hosted Release
+uploads** workflow can restore it when enabled. Select `feat/self-hosted-server`
+and enter the original build's numeric run ID and existing draft release tag.
+Recovery requires successful verification, Windows and Android jobs. It includes
+the DMG in the draft and its checksums only when the artifact is available.
 Review the completed draft in **Releases** and publish it there. Artifacts
 must still be within their retention period. The draft must target the same
 commit as the original build; published releases cannot be overwritten.

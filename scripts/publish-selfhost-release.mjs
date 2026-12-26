@@ -12,22 +12,29 @@ assert.match(process.env.GITHUB_RUN_NUMBER ?? '', /^\d+$/);
 assert.match(process.env.GITHUB_RUN_ATTEMPT ?? '', /^\d+$/);
 const { version } = JSON.parse(fs.readFileSync('apps/readest-app/package.json', 'utf8'));
 const artifactRun = process.env.SELFHOST_ARTIFACT_RUN_ID;
+const macOS = process.argv.includes('--macos');
+assert.ok(!(macOS && artifactRun), 'Draft recovery and macOS publication are separate operations');
 if (artifactRun) assert.match(artifactRun, /^\d+$/);
-const tag = artifactRun ? process.env.SELFHOST_DRAFT_TAG : `selfhost-v${version}-${process.env.GITHUB_RUN_NUMBER}-${process.env.GITHUB_RUN_ATTEMPT}`;
+const runTag = `selfhost-v${version}-${process.env.GITHUB_RUN_NUMBER}-`;
+// A retry of the macOS job can have a later attempt number than the published release.
+const tag = macOS ? process.env.SELFHOST_RELEASE_TAG
+  : artifactRun ? process.env.SELFHOST_DRAFT_TAG : runTag + process.env.GITHUB_RUN_ATTEMPT;
 assert.match(tag ?? '', /^selfhost-v[\w.-]+$/);
-if (artifactRun) {
-  const draft = JSON.parse(execFileSync('gh', [
+if (macOS) {
+  assert.ok(tag.startsWith(runTag) && /^\d+$/.test(tag.slice(runTag.length)), 'Expected a release from this run');
+}
+if (artifactRun || macOS) {
+  const release = JSON.parse(execFileSync('gh', [
     'release', 'view', tag, '--repo', repository, '--json', 'isDraft,targetCommitish',
   ], { encoding: 'utf8' }));
-  assert.equal(draft.isDraft, true, 'Recovery requires an unpublished draft');
-  assert.equal(draft.targetCommitish, commit, 'Draft must target the original build commit');
+  assert.equal(release.isDraft, !macOS, macOS ? 'Expected a published release' : 'Recovery requires an unpublished draft');
+  assert.equal(release.targetCommitish, commit, 'Release must target the original build commit');
 }
 const assetSizeLimit = 2 ** 31;
-const requiredPackages = {
-  'windows-x64': '.exe',
-  'macos-universal': '.dmg',
-  'android-apk': '.apk',
-};
+const requiredPackages = macOS ? { 'macos-universal': '.dmg' } : { 'windows-x64': '.exe', 'android-apk': '.apk' };
+if (artifactRun && fs.existsSync('selfhost-artifacts/readest-selfhost-macos-universal')) {
+  requiredPackages['macos-universal'] = '.dmg';
+}
 const staging = 'release-assets';
 fs.mkdirSync(staging);
 const assets = [];
@@ -61,7 +68,8 @@ for (const [platform, extension] of Object.entries(requiredPackages)) {
   }
 }
 
-const checksumFile = path.join(staging, 'SHA256SUMS');
+// A late DMG upload must never replace the Windows and Android checksums.
+const checksumFile = path.join(staging, macOS ? 'SHA256SUMS-macos' : 'SHA256SUMS');
 fs.writeFileSync(checksumFile, `${checksums.join('\n')}\n`);
 assets.push(checksumFile);
 const notesFile = path.join(staging, 'RELEASE_NOTES.md');
@@ -72,28 +80,28 @@ fs.writeFileSync(notesFile, [
   '',
   'Download the installer for your platform below. If the APK is provided as .apk.zip, extract it before installation; its signature is unchanged.',
   'Desktop packages are unsigned. Android uses a debug signature unless release-signing secrets are configured.',
-  'Automatic updates are disabled. SHA256SUMS contains the checksums of all installers.',
+  'Automatic updates are disabled. SHA256SUMS covers the initial installers.',
+  'The universal macOS DMG is added when available, with SHA256SUMS-macos for a separate upload.',
   '',
 ].join('\n'));
 
-// Keep the release private until every installer has finished uploading.
-if (artifactRun) {
-  // Older builds can contain workflows differing from main. Uploading to the
-  // existing draft works with GITHUB_TOKEN; publishing it uses the owner's UI.
+if (artifactRun || macOS) {
+  // macOS retries can only replace DMG assets and their own checksum file.
   execFileSync('gh', ['release', 'upload', tag, '--repo', repository, '--clobber', ...assets], { stdio: 'inherit' });
 } else {
   execFileSync('gh', [
-  'release', 'create', tag,
-  '--repo', repository,
-  '--target', commit,
-  '--title', `Readest Selfhost ${version} (build ${process.env.GITHUB_RUN_NUMBER}.${process.env.GITHUB_RUN_ATTEMPT})`,
-  '--notes-file', notesFile,
-  '--draft', '--prerelease', '--latest=false',
-  ...assets,
+    'release', 'create', tag,
+    '--repo', repository,
+    '--target', commit,
+    '--title', `Readest Selfhost ${version} (build ${process.env.GITHUB_RUN_NUMBER}.${process.env.GITHUB_RUN_ATTEMPT})`,
+    '--notes-file', notesFile,
+    '--draft', '--prerelease', '--latest=false',
+    ...assets,
   ], { stdio: 'inherit' });
   execFileSync('gh', [
-  'release', 'edit', tag, '--repo', repository, '--draft=false',
+    'release', 'edit', tag, '--repo', repository, '--draft=false',
   ], { stdio: 'inherit' });
+  if (process.env.GITHUB_OUTPUT) fs.appendFileSync(process.env.GITHUB_OUTPUT, `tag=${tag}\n`);
 }
 
 const url = `https://github.com/${repository}/releases/tag/${tag}`;
