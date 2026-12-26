@@ -1,7 +1,9 @@
+import { md5 } from 'js-md5';
 import { findDialogue } from '@/utils/dialogueHighlight';
 import { speechLangCode } from '@/utils/lang';
 import { escapeXML, unescapeXMLText } from '@/utils/ssml';
 import { namePattern, startsWord } from '@/services/xray/names';
+import type { KnownSpeakers } from './speakerStore';
 import type { TTSCharacter } from './types';
 
 type Span = { start: number; end: number };
@@ -44,6 +46,10 @@ const findSpeech = (text: string): Span[] => {
 const LISTENER_NEXT =
   /(?:[向对對朝问問叫命劝勸骂罵与與和同跟]|(?:^|[^这這那一两兩几幾])回|告[诉訴]|[指拉携攜][着著了]?)$/;
 
+// 不等黛玉说话: someone else speaks. 待黛玉喊道：“…”: she does.
+const WAITED_FOR_NEXT = /[等待]$/;
+const SAYS = /^\p{sc=Han}?[道说說]\s*[:：]\s*$/u;
+
 /**
  * Who says each span: the one character its tag names, else the one the
  * paragraph's tags name, else the one its narration names. Several, or none,
@@ -71,15 +77,26 @@ const findSpeakers = (
     const after = narration.slice(index + name.length);
     return /\p{sc=Han}$/u.test(before) && /^\s*[:：,，]\s*$/.test(after);
   };
+  const isWaitedFor = (narration: string, { 0: name, index }: RegExpExecArray) =>
+    WAITED_FOR_NEXT.test(narration.slice(0, index)) &&
+    !SAYS.test(narration.slice(index + name.length));
   // Who is named, and for each time whether as the one it is said to.
   const named = (...narrations: string[]) => {
     const found = new Map<TTSCharacter, boolean[]>();
     for (const narration of narrations) {
+      // Where the last one waited for ends: 等黛玉、宝玉坐下 waits for both.
+      let waitedFor = -1;
       for (const match of narration.matchAll(pattern)) {
         if (!startsWord(narration, match)) continue;
+        const spokenTo = isSpokenTo(narration, match);
+        const isNext = waitedFor >= 0 && narration.slice(waitedFor, match.index) === '、';
+        if (!spokenTo && (isNext || isWaitedFor(narration, match))) {
+          waitedFor = match.index + match[0].length;
+          continue;
+        }
         for (const character of byName.get(match[0].replace(/\s+/g, ' ')) ?? []) {
           const times = found.get(character) ?? [];
-          found.set(character, [...times, isSpokenTo(narration, match)]);
+          found.set(character, [...times, spokenTo]);
         }
       }
     }
@@ -135,27 +152,111 @@ const findSpeakers = (
   return tags.map((tag, i) => (tag.size || toSomeone[i] ? only(tag) : paragraph));
 };
 
+const readText = (ssml: string, before = '') => {
+  const tokens = ssml.split(/(<[^>]*>)/);
+  const texts = tokens.map((token, i) => (i % 2 ? '' : unescapeXMLText(token)));
+  // A line break of the source is a space, as it is on the page.
+  return { tokens, texts, text: (before + texts.join('')).replace(/[\r\n]/g, ' ') };
+};
+
+/**
+ * What is kept about a paragraph is kept by this, not by its place: a book's
+ * file can change. The page can have a line break after a chapter's last one.
+ */
+export const paragraphKey = (text: string) => md5(text.trim());
+
+/** A paragraph, its quotes, and who says each of them where a name next to it tells. */
+export interface Dialogue {
+  text: string;
+  quotes: Span[];
+  speakers: (TTSCharacter | undefined)[];
+}
+
+export const readDialogue = (ssml: string, characters: TTSCharacter[]): Dialogue => {
+  const { text } = readText(ssml);
+  const quotes = findSpeech(text);
+  const speakers = findSpeakers(text, quotes, characters);
+  return { text, quotes, speakers: quotes.map((_, i) => speakers[i]) };
+};
+
+/**
+ * Who says each quote of a paragraph: whom the reader picked, else the one a
+ * name next to it tells, else the one the AI found. Nobody is the reading voice.
+ */
+export const whoSpeaks = (
+  { text, speakers }: Pick<Dialogue, 'text' | 'speakers'>,
+  characters: TTSCharacter[],
+  { found, picked }: KnownSpeakers,
+): (TTSCharacter | undefined)[] => {
+  const key = paragraphKey(text);
+  const byId = (id?: string | null) => characters.find((character) => character.id === id);
+  return speakers.map((speaker, i) => {
+    const pick = picked?.[key]?.[i];
+    if (pick === '') return undefined;
+    return byId(pick) ?? speaker ?? byId(found?.[key]?.[i]);
+  });
+};
+
+/** The quotes of a paragraph someone says in a row: nobody is the reading voice, as the reader picked or for want of a name. */
+export interface Speech {
+  speaker?: TTSCharacter;
+  paragraph: string;
+  quotes: number[];
+}
+
+/** What is said, and by whom, in each sentence of a paragraph, by the name of its mark. */
+export const speechByMark = (
+  ssml: string,
+  characters: TTSCharacter[],
+  known: KnownSpeakers,
+): Map<string, Set<Speech>> => {
+  const { tokens, texts } = readText(ssml);
+  const dialogue = readDialogue(ssml, characters);
+  const paragraph = paragraphKey(dialogue.text);
+  const speech: (Speech | undefined)[] = [];
+  whoSpeaks(dialogue, characters, known).forEach((speaker, at) => {
+    // Nobody is shown only where that is an answer: the AI's, or the reader's.
+    if (!speaker && !known.found?.[paragraph] && known.picked?.[paragraph]?.[at] !== '') return;
+    const before = speech[at - 1];
+    speech[at] = before && before.speaker === speaker ? before : { speaker, paragraph, quotes: [] };
+    speech[at].quotes.push(at);
+  });
+  const byMark = new Map<string, Set<Speech>>();
+  let mark = '';
+  let offset = 0;
+  tokens.forEach((token, i) => {
+    mark = /^<mark\s+name="([^"]+)"/.exec(token)?.[1] ?? mark;
+    const from = offset;
+    offset += texts[i]!.length;
+    dialogue.quotes.forEach(({ start, end }, at) => {
+      const said = speech[at];
+      if (!said || start >= offset || end <= from) return;
+      byMark.set(mark, (byMark.get(mark) ?? new Set()).add(said));
+    });
+  });
+  return byMark;
+};
+
 /**
  * Wraps what each character says in <voice>, so the engine reads it with their
  * voice and the narration around it with the reading voice. `lang` is the
  * paragraph's (speechLangCode), `before` its text ahead of an SSML that starts
- * partway through it.
+ * partway through it, `known` what the reader and the AI say of its section.
  */
 export const applyRoleVoices = (
   ssml: string,
   characters: TTSCharacter[],
   lang: string,
   before = '',
+  known: KnownSpeakers = {},
 ): string => {
-  const tokens = ssml.split(/(<[^>]*>)/);
-  const texts = tokens.map((token, i) => (i % 2 ? '' : unescapeXMLText(token)));
-  // A line break of the source is a space, as it is on the page.
-  const text = (before + texts.join('')).replace(/[\r\n]/g, ' ');
+  const { tokens, texts, text } = readText(ssml, before);
   const spans = findSpeech(text);
-  const speakers = findSpeakers(text, spans, characters);
+  const named = findSpeakers(text, spans, characters);
+  const speakers = whoSpeaks({ text, speakers: spans.map((_, i) => named[i]) }, characters, known);
   const voiced = spans.flatMap((span, i) => {
-    const voices = speakers[i]?.voices;
-    return voices ? [{ ...span, voices }] : [];
+    const speaker = speakers[i];
+    return speaker ? [{ ...span, voices: speaker.voices }] : [];
   });
   if (!voiced.length) return ssml;
 
