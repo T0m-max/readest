@@ -47,6 +47,7 @@ class TransferManager {
   private appService: AppService | null = null;
   private isProcessing = false;
   private abortControllers: Map<string, AbortController> = new Map();
+  private waitingRetries = new Map<string, ReturnType<typeof setTimeout>>();
   private isInitialized = false;
   private isInitializing = false;
   private getLibrary: (() => Book[]) | null = null;
@@ -93,7 +94,11 @@ class TransferManager {
   }
 
   private isDeferred(t: TransferItem): boolean {
-    return this.isDeferredBookUpload(t) || (!!t.isAutomatic && isMetered());
+    return (
+      this.isDeferredBookUpload(t) ||
+      (!!t.isAutomatic && isMetered()) ||
+      this.waitingRetries.has(t.id)
+    );
   }
 
   /**
@@ -190,6 +195,16 @@ class TransferManager {
     return this.readyPromise;
   }
 
+  /** For an upload or a share: retried later, a failed delete would remove the files. */
+  dropBookDelete(bookHash: string): void {
+    const { transfers, removeTransfer } = useTransferStore.getState();
+    for (const t of Object.values(transfers)) {
+      if (t.kind !== 'book' || t.bookHash !== bookHash || t.type !== 'delete') continue;
+      if (t.status !== 'completed') removeTransfer(t.id);
+    }
+    this.persistQueue();
+  }
+
   queueUpload(book: Book, priority: number = 10): string | null {
     if (!this.isReady()) {
       console.warn('TransferManager not initialized');
@@ -214,6 +229,8 @@ class TransferManager {
     if (existing) {
       return existing.id;
     }
+
+    this.dropBookDelete(book.hash);
 
     const transferId = store.addTransfer(book.hash, book.title, 'upload', priority);
     this.persistQueue();
@@ -438,6 +455,8 @@ class TransferManager {
       controller.abort();
       this.abortControllers.delete(transferId);
     }
+    clearTimeout(this.waitingRetries.get(transferId));
+    this.waitingRetries.delete(transferId);
 
     useTransferStore.getState().setTransferStatus(transferId, 'cancelled', undefined, 'user');
     this.persistQueue();
@@ -620,9 +639,14 @@ class TransferManager {
           `Retry ${currentTransfer.retryCount + 1}/${currentTransfer.maxRetries}`,
         );
 
-        setTimeout(() => {
-          this.processQueue();
-        }, delay);
+        // The queue passes over it until then: it runs again after every transfer.
+        this.waitingRetries.set(
+          transfer.id,
+          setTimeout(() => {
+            this.waitingRetries.delete(transfer.id);
+            this.processQueue();
+          }, delay),
+        );
       } else {
         // Background work fails quietly. The success path has always honoured
         // `isBackground`; the failure path did not, so a broken replica sync

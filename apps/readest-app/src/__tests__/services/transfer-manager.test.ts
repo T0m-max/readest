@@ -1274,6 +1274,46 @@ describe('TransferManager', () => {
       expect(infoToasts).toHaveLength(0);
     });
 
+    describe('waiting to retry a failed transfer', () => {
+      const setup = async () => {
+        const book = makeBook({ hash: 'h1' });
+        const appService = makeAppService();
+        const start = Date.now();
+        const tries: number[] = [];
+        (appService['uploadBook'] as Mock).mockImplementation(async () => {
+          tries.push(Math.round((Date.now() - start) / 1000));
+          throw new Error('Network fail');
+        });
+        await transferManager.initialize(
+          appService as never,
+          () => [book],
+          vi.fn().mockResolvedValue(undefined),
+          translationFn,
+        );
+        return { id: transferManager.queueUpload(book)!, tries };
+      };
+
+      test('retries wait 2, 4 and 8 seconds, unless asked for', async () => {
+        const { tries } = await setup();
+        await vi.advanceTimersByTimeAsync(30000);
+        expect(tries).toEqual([0, 2, 6, 14]);
+
+        transferManager.retryAllFailed();
+        await vi.advanceTimersByTimeAsync(500);
+        expect(tries).toEqual([0, 2, 6, 14, 30]);
+      });
+
+      test('a transfer cancelled while it waits can be retried at once', async () => {
+        const { id, tries } = await setup();
+        await vi.advanceTimersByTimeAsync(1000);
+        transferManager.cancelTransfer(id);
+        transferManager.retryTransfer(id);
+        await vi.advanceTimersByTimeAsync(30000);
+        // The wait that was cancelled doesn't cut the next one short either.
+        expect(tries).toEqual([0, 1, 5, 13]);
+      });
+    });
+
     test('failed transfer with retries schedules retry', async () => {
       const book = makeBook({ hash: 'h1', title: 'Retry Book' });
       const appService = makeAppService();
@@ -1292,6 +1332,31 @@ describe('TransferManager', () => {
       // After first failure, retryCount should be incremented and status back to pending
       const transfer = useTransferStore.getState().transfers[id];
       expect(transfer!.retryCount).toBeGreaterThanOrEqual(1);
+    });
+
+    test('a failed cloud delete goes once its book is uploaded again', async () => {
+      const book = makeBook({ hash: 'h1' });
+      const appService = makeAppService();
+      (appService['deleteBook'] as Mock).mockRejectedValue(new Error('network error'));
+      const updateBook = vi.fn().mockResolvedValue(undefined);
+      await transferManager.initialize(
+        appService as never,
+        () => [book],
+        updateBook,
+        translationFn,
+      );
+
+      const deleteId = transferManager.queueDelete(book)!;
+      await vi.advanceTimersByTimeAsync(20000);
+      expect(useTransferStore.getState().transfers[deleteId]!.status).toBe('failed');
+      (appService['deleteBook'] as Mock).mockClear();
+
+      transferManager.queueUpload(book);
+      transferManager.retryAllFailed();
+      await vi.advanceTimersByTimeAsync(500);
+
+      expect(appService['uploadBook']).toHaveBeenCalledTimes(1);
+      expect(appService['deleteBook']).not.toHaveBeenCalled();
     });
 
     test('paused queue does not process transfers', async () => {
@@ -1326,7 +1391,7 @@ describe('TransferManager', () => {
       );
 
       transferManager.queueUpload(book);
-      await vi.advanceTimersByTimeAsync(10000);
+      await vi.advanceTimersByTimeAsync(20000);
 
       // After all retries exhausted, error toast should be dispatched
       expect(eventDispatcher.dispatch).toHaveBeenCalledWith(
