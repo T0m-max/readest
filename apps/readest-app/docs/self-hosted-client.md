@@ -61,9 +61,9 @@ packaging-script tests run. No iOS job is included.
 
 After every platform succeeds, installers are published directly under
 [GitHub Releases](https://github.com/T0m-max/readest/releases) as a prerelease
-named `selfhost-v<version>-<run number>-<attempt>`. Download the EXE, DMG, DEB,
-RPM or APK directly from its **Assets** section. Platform prefixes avoid
-filename collisions; `SHA256SUMS` lists the installer checksums. An incomplete
+named `selfhost-v<version>-<run number>-<attempt>`. Download the EXE, DMG or APK
+directly from its **Assets** section. Platform prefixes avoid filename
+collisions. `SHA256SUMS` lists the installer checksums. An incomplete
 build is not published, and an upload failure leaves an unpublished draft.
 
 GitHub limits each Release asset to less than 2 GiB. Oversized debug APKs are
@@ -89,15 +89,12 @@ The run's **Artifacts** section also retains ZIPs for 14 days:
 
 | Artifact | Package |
 | --- | --- |
-| `readest-selfhost-windows-x64` | NSIS installer |
-| `readest-selfhost-windows-arm64` | ARM64 NSIS installer |
+| `readest-selfhost-windows-x64` | x64 NSIS installer |
 | `readest-selfhost-macos-universal` | Intel + Apple Silicon DMG |
-| `readest-selfhost-linux-x64` | DEB and RPM |
-| `readest-selfhost-linux-arm64` | ARM64 DEB and RPM |
 | `readest-selfhost-android-apk` | Universal APK (ARM64, ARMv7, x86, x64) |
 
-Linux follows upstream's CEF runtime. Desktop packages are unsigned test builds;
-macOS Gatekeeper and Windows SmartScreen may display warnings. The app identifier
+Desktop packages are unsigned test builds. macOS Gatekeeper and Windows
+SmartScreen may display warnings. The app identifier
 is `io.github.t0mmax.readest`, product name is `Readest Selfhost`, and OAuth uses
 its own URL scheme. Existing official-app data is not imported automatically.
 Automatic updating is disabled and updater URLs point to this fork; signed

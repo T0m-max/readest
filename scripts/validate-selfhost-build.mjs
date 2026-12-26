@@ -14,7 +14,7 @@ assert.equal(run.event, 'workflow_dispatch');
 assert.equal(run.status, 'completed');
 assert.match(run.head_sha, /^[a-f0-9]{40}$/);
 const { jobs } = api(`repos/${repository}/actions/runs/${runId}/jobs?per_page=100`);
-const builds = jobs.filter(job => job.name === 'verify' || job.name === 'android' || job.name.startsWith('desktop ('));
-assert.equal(builds.length, 7, 'Expected verification, Android and five desktop build jobs');
-assert.ok(builds.every(job => job.conclusion === 'success'), 'All build jobs must have succeeded');
+for (const name of ['verify', 'windows-x64', 'macos-universal', 'android']) {
+  assert.equal(jobs.find(job => job.name === name)?.conclusion, 'success', `Missing or unsuccessful job: ${name}`);
+}
 fs.appendFileSync(process.env.GITHUB_OUTPUT, `commit=${run.head_sha}\n`);

@@ -11,10 +11,7 @@ const script = fileURLToPath(new URL('./publish-selfhost-release.mjs', import.me
 const validator = fileURLToPath(new URL('./validate-selfhost-build.mjs', import.meta.url));
 const packages = {
   'windows-x64': ['Readest Setup.exe'],
-  'windows-arm64': ['Readest Setup.exe'],
   'macos-universal': ['Readest.dmg'],
-  'linux-x64': ['readest.deb', 'readest.rpm'],
-  'linux-arm64': ['readest.deb', 'readest.rpm'],
   'android-apk': ['app-universal-debug.apk'],
 };
 
@@ -63,7 +60,7 @@ if (process.argv[3] === 'view') console.log(JSON.stringify({ isDraft: process.en
   };
 }
 
-test('publishes all six platforms from the pinned commit with unique assets and checksums', () => {
+test('publishes Windows x64, universal macOS and Android from the pinned commit with checksums', () => {
   const f = fixture();
   try {
     const result = f.run();
@@ -74,10 +71,16 @@ test('publishes all six platforms from the pinned commit with unique assets and 
     assert.ok(create.includes('--draft'));
     assert.ok(create.includes('--prerelease'));
     assert.ok(create.includes('--latest=false'));
-    assert.equal(create.filter(arg => /\.(exe|dmg|deb|rpm|apk)$/.test(arg)).length, 8);
-    assert.ok(create.includes('release-assets/readest-selfhost-windows-x64-Readest-Setup.exe'));
-    assert.ok(create.includes('release-assets/readest-selfhost-windows-arm64-Readest-Setup.exe'));
-    for (const line of fs.readFileSync(path.join(f.root, 'release-assets/SHA256SUMS'), 'utf8').trim().split('\n')) {
+    const installers = [
+      'readest-selfhost-windows-x64-Readest-Setup.exe',
+      'readest-selfhost-macos-universal-Readest.dmg',
+      'readest-selfhost-android-apk-app-universal-debug.apk',
+    ];
+    assert.deepEqual(create.slice(create.indexOf('--latest=false') + 1),
+      [...installers, 'SHA256SUMS'].map(name => `release-assets/${name}`));
+    const sums = fs.readFileSync(path.join(f.root, 'release-assets/SHA256SUMS'), 'utf8').trim().split('\n');
+    assert.deepEqual(sums.map(line => line.split('  ')[1]), installers);
+    for (const line of sums) {
       const [hash, name] = line.split('  ');
       assert.equal(hash, createHash('sha256').update(fs.readFileSync(path.join(f.root, 'release-assets', name))).digest('hex'));
     }
@@ -89,10 +92,10 @@ test('publishes all six platforms from the pinned commit with unique assets and 
 test('does not create a release when a platform package is missing', () => {
   const f = fixture();
   try {
-    fs.rmSync(path.join(f.root, 'selfhost-artifacts/readest-selfhost-linux-arm64'), { recursive: true });
+    fs.rmSync(path.join(f.root, 'selfhost-artifacts/readest-selfhost-macos-universal'), { recursive: true });
     const result = f.run();
     assert.notEqual(result.status, 0);
-    assert.match(result.stderr, /readest-selfhost-linux-arm64/);
+    assert.match(result.stderr, /readest-selfhost-macos-universal/);
     assert.deepEqual(f.calls(), []);
   } finally { f.clean(); }
 });
@@ -132,9 +135,9 @@ test('recovery validates the build source and refuses failed or missing platform
     event: 'workflow_dispatch',
     status: 'completed',
   };
-  const jobs = ['verify', 'android', ...Array.from({ length: 5 }, (_, i) => `desktop (${i})`)]
+  const jobs = ['verify', 'android', 'windows-x64', 'macos-universal']
     .map(name => ({ name, conclusion: 'success' }));
-  for (const variant of ['valid', 'wrong-branch', 'wrong-workflow', 'failed-platform', 'missing-platform']) {
+  for (const variant of ['valid', 'wrong-branch', 'wrong-workflow', 'failed-platform', 'missing-platform', 'wrong-platform']) {
     const f = fixture();
     try {
       const result = f.run({
@@ -145,7 +148,11 @@ test('recovery validates the build source and refuses failed or missing platform
         }),
         MOCK_JOBS: JSON.stringify({ jobs: jobs
           .filter(job => variant !== 'missing-platform' || job.name !== 'android')
-          .map(job => variant === 'failed-platform' && job.name === 'android' ? { ...job, conclusion: 'failure' } : job) }),
+          .map(job => {
+            if (variant === 'failed-platform' && job.name === 'macos-universal') return { ...job, conclusion: 'cancelled' };
+            if (variant === 'wrong-platform' && job.name === 'windows-x64') return { ...job, name: 'windows-arm64' };
+            return job;
+          }) }),
       }, validator);
       if (variant === 'valid') {
         assert.equal(result.status, 0, result.stderr);

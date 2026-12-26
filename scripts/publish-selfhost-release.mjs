@@ -24,28 +24,23 @@ if (artifactRun) {
 }
 const assetSizeLimit = 2 ** 31;
 const requiredPackages = {
-  'windows-x64': ['.exe'],
-  'windows-arm64': ['.exe'],
-  'macos-universal': ['.dmg'],
-  'linux-x64': ['.deb', '.rpm'],
-  'linux-arm64': ['.deb', '.rpm'],
-  'android-apk': ['.apk'],
+  'windows-x64': '.exe',
+  'macos-universal': '.dmg',
+  'android-apk': '.apk',
 };
 const staging = 'release-assets';
 fs.mkdirSync(staging);
 const assets = [];
 const checksums = [];
 
-for (const [platform, extensions] of Object.entries(requiredPackages)) {
+for (const [platform, extension] of Object.entries(requiredPackages)) {
   const artifact = `readest-selfhost-${platform}`;
   const root = path.join('selfhost-artifacts', artifact);
   const files = fs.readdirSync(root, { recursive: true, withFileTypes: true })
-    .filter(entry => entry.isFile() && extensions.includes(path.extname(entry.name)))
+    .filter(entry => entry.isFile() && path.extname(entry.name) === extension)
     .map(entry => path.join(entry.parentPath, entry.name))
     .sort();
-  for (const extension of extensions) {
-    assert.ok(files.some(file => file.endsWith(extension)), `${artifact} is missing ${extension}`);
-  }
+  assert.ok(files.length, `${artifact} is missing ${extension}`);
   for (const file of files) {
     const oversized = fs.statSync(file).size >= assetSizeLimit;
     assert.ok(!oversized || file.endsWith('.apk'), `Release asset must be under 2 GiB: ${file}`);
