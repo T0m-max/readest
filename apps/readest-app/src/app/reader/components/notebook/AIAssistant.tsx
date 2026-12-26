@@ -105,7 +105,8 @@ const AIAssistantChat = ({
   onResetIndex: () => void;
 }) => {
   const {
-    activeConversationId,
+    activeConversationId: explicitId,
+    implicitConversationId,
     activeConversationBookHash,
     currentBookHash,
     messages: storedMessages,
@@ -117,6 +118,7 @@ const AIAssistantChat = ({
 
   const bookDoc = useBookDataStore((s) => s.getBookData)(bookKey)?.bookDoc;
   const view = useReaderStore((s) => s.getView)(bookKey);
+  const activeConversationId = explicitId ?? implicitConversationId ?? null;
   const activeBookHash = activeConversationBookHash ?? currentBookHash;
   const isActiveForBook =
     Boolean(bookHash) && Boolean(activeConversationId) && activeBookHash === bookHash;

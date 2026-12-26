@@ -85,6 +85,26 @@ describe('chat annotations', () => {
     for (let i = 1; i < 8; i++) await turn.expand(1);
     expect(await turn.expand(1)).toContain('budget');
   });
+  it('reads an attached phrase spanning formatted Markdown in its own message', async () => {
+    document.body.innerHTML =
+      '<div data-quote-id="m" data-quote-role="assistant" data-quote-scope="scope" data-book-hash="book">Earlier. <strong>First</strong> and second. Later.</div>';
+    const note: ChatAnnotation = {
+      id: 'q',
+      scope: 'smart',
+      comment: '?',
+      text: 'First and second',
+      source: { kind: 'message', messageId: 'm', role: 'assistant' },
+      before: 'Earlier. ',
+      after: '. Later.',
+    };
+    const msg = { id: 'm', role: 'assistant', text: 'Earlier. **First** and second. Later.' };
+    expect(await annotationReader({ bookHash: 'book' }, [msg])(note)).toEqual({
+      before: 'Earlier. ',
+      after: '. Later.',
+    });
+    expect(await annotationReader({ bookHash: 'book' }, [])(note)).toBeNull();
+    document.body.replaceChildren();
+  });
   it('binds five comments to their own immutable snapshots with an empty main prompt', () => {
     const notes = Array.from({ length: 5 }, (_, i) => ({
       ...sample(),

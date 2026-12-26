@@ -81,7 +81,7 @@ export function ChatScope({
   const saved = useAIChatStore(
     (s) =>
       !agent &&
-      !!s.activeConversationId &&
+      !!(s.activeConversationId ?? s.implicitConversationId) &&
       (s.activeConversationBookHash ?? s.currentBookHash) === bookKey.split('-')[0] &&
       s.messages.some((m) => m.annotations?.length),
   );
@@ -293,12 +293,13 @@ export function QuoteText({
   speaker: 'assistant' | 'user';
   children: ReactNode;
 }) {
-  const { address, notes } = useChatDraft();
+  const { address, notes, bookKey } = useChatDraft();
   const ref = useRef<HTMLDivElement>(null);
   return (
     <div
       ref={ref}
       className='min-w-0 select-text'
+      data-book-hash={bookKey.split('-')[0]}
       data-quote-id={id}
       data-quote-role={speaker}
       data-quote-scope={address}

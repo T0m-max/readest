@@ -9,6 +9,7 @@ const chat = vi.hoisted(() => ({
   run: vi.fn(
     async (): Promise<unknown> => ({ content: [{ type: 'text', text: 'Ready to read' }] }),
   ),
+  implicitConversationId: null as string | null,
   activeConversationId: 'saved-chat' as string | null,
   activeConversationBookHash: 'book' as string | null,
   currentBookHash: 'book' as string | null,
@@ -58,6 +59,7 @@ vi.mock('@/store/readerProgressStore', () => ({ useBookProgress: () => null }));
 vi.mock('@/store/aiChatStore', () => ({
   useAIChatStore: (select = (state: unknown) => state) =>
     select({
+      implicitConversationId: chat.implicitConversationId,
       activeConversationId: chat.activeConversationId,
       activeConversationBookHash: chat.activeConversationBookHash,
       currentBookHash: chat.currentBookHash,
@@ -100,6 +102,7 @@ const EMPTY_STATE = 'Get answers based on the book content';
 
 afterEach(() => {
   cleanup();
+  chat.implicitConversationId = null;
   chat.activeConversationId = 'saved-chat';
   chat.activeConversationBookHash = 'book';
   chat.currentBookHash = 'book';
@@ -173,6 +176,52 @@ it('sends a book comment from a draft with no index or main question, and saves 
     expect(chat.addMessage.mock.calls[0]?.[0]).toMatchObject({ annotations: [annotation] }),
   );
   expect(chat.indexBook).not.toHaveBeenCalled();
+});
+it('resumes an implicit unindexed chat after going back to the book for another quote', async () => {
+  book.indexed = false;
+  chat.activeConversationId = null;
+  chat.implicitConversationId = 'implicit-chat';
+  chat.messages = [
+    {
+      id: 'm1',
+      role: 'user',
+      content: '',
+      conversationId: 'implicit-chat',
+      createdAt: 1,
+      annotations: [
+        {
+          id: 'q',
+          text: 'Blue',
+          comment: 'What?',
+          scope: 'smart',
+          before: '',
+          after: '',
+          source: { kind: 'book', bookHash: 'book', chapter: 'Ch', section: 0, cfi: 'cfi' },
+        },
+      ],
+    },
+    {
+      id: 'm2',
+      role: 'assistant',
+      content: 'Blue represents water.',
+      conversationId: 'implicit-chat',
+      createdAt: 2,
+    },
+  ];
+  render(<AIAssistant bookKey='book-1' />);
+  await screen.findByText('Blue represents water.');
+  await send('Why?');
+  await screen.findByText('Ready to read');
+  expect(chat.startNotebookChat).not.toHaveBeenCalled();
+  expect(chat.addMessage).toHaveBeenCalledWith(
+    expect.objectContaining({ conversationId: 'implicit-chat', content: 'Why?' }),
+    expect.any(String),
+  );
+  expect(chat.run).toHaveBeenCalledWith(
+    expect.objectContaining({
+      messages: expect.arrayContaining([expect.objectContaining({ id: 'm2' })]),
+    }),
+  );
 });
 it('restores an unindexed thread and follows the original runtime id after storage assigned new ids', async () => {
   book.indexed = false;

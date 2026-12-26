@@ -5,6 +5,9 @@ import { notifyAIChange } from '@/services/ai/bookSyncRuntime';
 
 interface AIChatState {
   activeConversationId: string | null;
+  // Auto-created notebook chats survive closing the panel without changing
+  // the activeConversationId used as React's runtime key while streaming.
+  implicitConversationId: string | null;
   activeConversationBookHash: string | null;
   conversations: AIConversation[];
   messages: AIMessage[];
@@ -29,6 +32,7 @@ function generateId(): string {
 
 export const useAIChatStore = create<AIChatState>((set, get) => ({
   activeConversationId: null,
+  implicitConversationId: null,
   activeConversationBookHash: null,
   conversations: [],
   messages: [],
@@ -40,7 +44,7 @@ export const useAIChatStore = create<AIChatState>((set, get) => ({
     const conversations = await aiStore.getConversations(bookHash, true);
     if (get().currentBookHash !== bookHash) return;
     const visible = conversations.filter((c) => !c.deleted);
-    const active = get().activeConversationId;
+    const active = get().activeConversationId ?? get().implicitConversationId;
     if (
       active &&
       get().activeConversationBookHash === bookHash &&
@@ -69,7 +73,12 @@ export const useAIChatStore = create<AIChatState>((set, get) => ({
 
   setActiveConversation: async (id: string | null) => {
     if (id === null) {
-      set({ activeConversationId: null, activeConversationBookHash: null, messages: [] });
+      set({
+        activeConversationId: null,
+        implicitConversationId: null,
+        activeConversationBookHash: null,
+        messages: [],
+      });
       return;
     }
     const { conversations, currentBookHash } = get();
@@ -80,6 +89,7 @@ export const useAIChatStore = create<AIChatState>((set, get) => ({
       const messages = await aiStore.getMessages(id);
       set({
         activeConversationId: id,
+        implicitConversationId: null,
         activeConversationBookHash,
         messages,
         isLoadingHistory: false,
@@ -87,6 +97,7 @@ export const useAIChatStore = create<AIChatState>((set, get) => ({
     } catch {
       set({
         activeConversationId: id,
+        implicitConversationId: null,
         activeConversationBookHash,
         messages: [],
         isLoadingHistory: false,
@@ -109,9 +120,10 @@ export const useAIChatStore = create<AIChatState>((set, get) => ({
     const conversations = await aiStore.getConversations(bookHash);
     set({
       conversations,
-      ...(activate
-        ? { activeConversationId: id, activeConversationBookHash: bookHash, messages: [] }
-        : {}),
+      activeConversationId: activate ? id : null,
+      implicitConversationId: activate ? null : id,
+      activeConversationBookHash: bookHash,
+      messages: [],
       currentBookHash: bookHash,
     });
     if (activate) notifyAIChange(bookHash);
@@ -129,7 +141,7 @@ export const useAIChatStore = create<AIChatState>((set, get) => ({
     await aiStore.saveMessage(fullMessage);
 
     // update conversation updatedAt
-    const { activeConversationId, currentBookHash } = get();
+    const { currentBookHash } = get();
     if (currentBookHash) {
       const conversations = get().conversations;
       const conv = conversations.find((c) => c.id === message.conversationId);
@@ -140,14 +152,15 @@ export const useAIChatStore = create<AIChatState>((set, get) => ({
       }
     }
 
-    if (activeConversationId && activeConversationId !== message.conversationId) return;
+    const active = get().activeConversationId ?? get().implicitConversationId;
+    if (active !== message.conversationId) return;
     set((state) => ({
       messages: [...state.messages, fullMessage],
     }));
   },
 
   deleteConversation: async (id: string) => {
-    const { currentBookHash, activeConversationId } = get();
+    const { currentBookHash } = get();
     await aiStore.deleteConversation(id);
 
     if (currentBookHash) {
@@ -155,8 +168,13 @@ export const useAIChatStore = create<AIChatState>((set, get) => ({
       const conversations = await aiStore.getConversations(currentBookHash);
       set({
         conversations,
-        ...(activeConversationId === id
-          ? { activeConversationId: null, activeConversationBookHash: null, messages: [] }
+        ...((get().activeConversationId ?? get().implicitConversationId) === id
+          ? {
+              activeConversationId: null,
+              implicitConversationId: null,
+              activeConversationBookHash: null,
+              messages: [],
+            }
           : {}),
       });
     }
@@ -174,7 +192,12 @@ export const useAIChatStore = create<AIChatState>((set, get) => ({
   },
 
   clearActiveConversation: () => {
-    set({ activeConversationId: null, activeConversationBookHash: null, messages: [] });
+    set({
+      activeConversationId: null,
+      implicitConversationId: null,
+      activeConversationBookHash: null,
+      messages: [],
+    });
   },
 
   clearBook: (bookHash: string) => {
@@ -189,7 +212,12 @@ export const useAIChatStore = create<AIChatState>((set, get) => ({
     set({
       ...(clearCurrentBook ? { conversations: [], currentBookHash: null } : {}),
       ...(clearActive
-        ? { activeConversationId: null, activeConversationBookHash: null, messages: [] }
+        ? {
+            activeConversationId: null,
+            implicitConversationId: null,
+            activeConversationBookHash: null,
+            messages: [],
+          }
         : {}),
     });
   },

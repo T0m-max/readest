@@ -31,6 +31,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   useAIChatStore.setState({
     activeConversationId: null,
+    implicitConversationId: null,
     activeConversationBookHash: null,
     conversations: [],
     messages: [],
@@ -318,6 +319,28 @@ describe('aiChatStore', () => {
       });
 
       expect(mockSaveConversation).not.toHaveBeenCalled();
+    });
+
+    test('keeps a notebook thread until cleared and ignores a late reply after a book change', async () => {
+      mockGetConversations.mockResolvedValue([]);
+      const store = useAIChatStore.getState();
+      const id = await store.startNotebookChat('book1', 'Draft question');
+      await store.addMessage({ conversationId: id, role: 'user', content: 'Question' });
+      expect(useAIChatStore.getState()).toMatchObject({
+        activeConversationId: null,
+        implicitConversationId: id,
+        activeConversationBookHash: 'book1',
+        messages: [{ content: 'Question' }],
+      });
+      const second = await store.startNotebookChat('book2', 'Another book');
+      await store.addMessage({ conversationId: id, role: 'assistant', content: 'Late answer' });
+      expect(useAIChatStore.getState()).toMatchObject({
+        implicitConversationId: second,
+        activeConversationBookHash: 'book2',
+        messages: [],
+      });
+      store.clearActiveConversation();
+      expect(useAIChatStore.getState().implicitConversationId).toBeNull();
     });
 
     test('appends multiple messages sequentially', async () => {
