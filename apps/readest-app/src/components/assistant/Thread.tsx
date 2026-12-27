@@ -25,6 +25,8 @@ import {
   ChevronLeftIcon,
   ChevronRightIcon,
   CopyIcon,
+  Maximize2Icon,
+  Minimize2Icon,
   PencilIcon,
   RefreshCwIcon,
   SquareIcon,
@@ -33,6 +35,7 @@ import {
 
 import { useChatDraft, QuoteText, MessageSelection, QuoteCards } from './ChatAnnotations';
 import { handleComposerEnter, useQuoteFocus } from './composerInput';
+import { isIPad, useIPadKeyboard } from './ipadComposer';
 import type { ChatAnnotation } from '@/services/ai/chatAnnotations';
 import { MarkdownText } from './MarkdownText';
 import { Button } from '@/components/ui/button';
@@ -249,6 +252,9 @@ const Composer: FC<ComposerProps> = ({ onClear, onResetIndex }) => {
   const _ = useTranslation();
   const draft = useChatDraft();
   const input = useQuoteFocus(draft.notes.length);
+  const tablet = isIPad();
+  const [expanded, setExpanded] = useState(false);
+  useIPadKeyboard(input, tablet);
   const [search, setSearch] = useState(false);
   const webSearch = draft.canSearchWeb && search;
   const runtime = useThreadRuntime();
@@ -257,106 +263,174 @@ const Composer: FC<ComposerProps> = ({ onClear, onResetIndex }) => {
   const isRunning = useAssistantState((s) => s.thread.isRunning);
 
   return (
-    <ComposerPrimitive.Root
-      className='group/composer animate-in fade-in slide-in-from-bottom-2 mx-auto mb-2 w-full duration-300'
-      onSubmit={(e) => {
-        if (!draft.notes.length && !webSearch) return;
-        e.preventDefault();
-        if (isEmpty || isRunning) return;
-        runtime.append({
-          role: 'user',
-          content: [{ type: 'text', text: text.trim() }],
-          metadata: { custom: { annotations: draft.notes, webSearch } },
-        });
-        runtime.composer.setText('');
-        setSearch(false);
-        draft.clear();
-      }}
-      data-empty={isEmpty}
-      data-running={isRunning}
-    >
-      <div className='bg-base-200 ring-base-content/10 focus-within:ring-base-content/20 overflow-hidden rounded-2xl shadow-xs ring-1 ring-inset transition-all duration-200'>
-        <QuoteCards />
-        <div className='flex items-end gap-0.5 p-1.5'>
-          {onClear && (
-            <button
-              type='button'
-              onClick={() => {
-                draft.clear();
-                onClear();
-              }}
-              className='text-base-content hover:bg-base-300 mb-0.5 flex size-7 shrink-0 items-center justify-center rounded-full transition-colors'
-              aria-label='Clear chat'
-            >
-              <Trash2Icon className='size-3.5' />
-            </button>
-          )}
-
-          {onResetIndex && (
-            <button
-              type='button'
-              onClick={onResetIndex}
-              className='text-base-content hover:bg-base-300 mb-0.5 flex size-7 shrink-0 items-center justify-center rounded-full transition-colors'
-              title='Re-index book'
-              aria-label='Re-index book'
-            >
-              <RefreshCwIcon className='size-3.5' />
-            </button>
-          )}
-
-          {draft.canSearchWeb && (
-            <WebSearchButton
-              active={webSearch}
-              onToggle={() => {
-                setSearch(!webSearch);
-                input.current?.focus({ preventScroll: true });
-              }}
-            />
-          )}
-          <ComposerPrimitive.Input
-            ref={input}
-            submitOnEnter={false}
-            onKeyDown={(e) =>
-              handleComposerEnter(
-                e,
-                (value) => runtime.composer.setText(value),
-                () => {
-                  if (!isEmpty && !isRunning) e.currentTarget.form?.requestSubmit();
-                },
-              )
-            }
-            placeholder='Ask about this book...'
-            rows={1}
-            className='text-base-content placeholder:text-base-content/40 my-1 h-5 max-h-[200px] min-w-0 flex-1 resize-none bg-transparent text-sm leading-5 outline-hidden'
-          />
-
-          <div className='bg-base-content text-base-100 relative mb-0.5 size-7 shrink-0 rounded-full'>
-            {draft.notes.length > 0 && !isRunning && !isEmpty ? (
+    <>
+      {expanded && (
+        <div
+          aria-hidden='true'
+          className='fixed inset-0 z-30 bg-black/25'
+          onPointerDown={(e) => {
+            e.preventDefault();
+            setExpanded(false);
+          }}
+        />
+      )}
+      <ComposerPrimitive.Root
+        className={cn(
+          'group/composer mx-auto w-full',
+          !tablet && 'animate-in fade-in slide-in-from-bottom-2 mb-2 duration-300',
+          tablet && 'shrink-0',
+          expanded
+            ? 'fixed inset-x-0 z-40 max-w-[min(46rem,calc(100vw-2rem))] rounded-2xl shadow-2xl'
+            : tablet && 'mb-[calc(0.5rem+var(--keyboard-gap,0px))]',
+        )}
+        style={
+          expanded
+            ? { bottom: 'calc(var(--keyboard-gap, 0px) + max(1rem, env(safe-area-inset-bottom)))' }
+            : undefined
+        }
+        onKeyDownCapture={(e) => {
+          if (expanded && e.key === 'Escape' && !e.nativeEvent.isComposing) {
+            e.preventDefault();
+            e.stopPropagation();
+            setExpanded(false);
+          }
+        }}
+        onSubmit={(e) => {
+          if (!isEmpty && !isRunning) setExpanded(false);
+          if (!draft.notes.length && !webSearch) return;
+          e.preventDefault();
+          if (isEmpty || isRunning) return;
+          runtime.append({
+            role: 'user',
+            content: [{ type: 'text', text: text.trim() }],
+            metadata: { custom: { annotations: draft.notes, webSearch } },
+          });
+          runtime.composer.setText('');
+          setSearch(false);
+          draft.clear();
+        }}
+        data-empty={isEmpty}
+        data-running={isRunning}
+      >
+        <div className='bg-base-200 ring-base-content/10 focus-within:ring-base-content/20 overflow-hidden rounded-2xl shadow-xs ring-1 ring-inset transition-all duration-200'>
+          <QuoteCards />
+          <div
+            className={cn(
+              'flex p-1.5',
+              tablet
+                ? 'flex-wrap items-center [&>button]:mb-0 [&>button]:size-11 [&>button]:max-w-[20%] [&>button>svg]:size-[18px]'
+                : 'items-end gap-0.5',
+            )}
+          >
+            {onClear && (
               <button
-                type='submit'
-                aria-label={_('Send')}
-                className='absolute inset-0 flex items-center justify-center'
+                type='button'
+                onClick={() => {
+                  draft.clear();
+                  setExpanded(false);
+                  onClear();
+                }}
+                className='text-base-content hover:bg-base-300 mb-0.5 flex size-7 shrink-0 items-center justify-center rounded-full transition-colors'
+                aria-label='Clear chat'
               >
-                <ArrowUpIcon className='size-3.5' />
+                <Trash2Icon className='size-3.5' />
               </button>
-            ) : (
-              <ComposerPrimitive.Send className='absolute inset-0 flex items-center justify-center transition-all duration-300 ease-out group-data-[empty=true]/composer:scale-0 group-data-[running=true]/composer:scale-0 group-data-[empty=true]/composer:opacity-0 group-data-[running=true]/composer:opacity-0'>
-                <ArrowUpIcon className='size-3.5' />
-              </ComposerPrimitive.Send>
             )}
 
-            <ComposerPrimitive.Cancel className='absolute inset-0 flex items-center justify-center transition-all duration-300 ease-out group-data-[running=false]/composer:scale-0 group-data-[running=false]/composer:opacity-0'>
-              <SquareIcon className='size-3' fill='currentColor' />
-            </ComposerPrimitive.Cancel>
+            {onResetIndex && (
+              <button
+                type='button'
+                onClick={onResetIndex}
+                className='text-base-content hover:bg-base-300 mb-0.5 flex size-7 shrink-0 items-center justify-center rounded-full transition-colors'
+                title='Re-index book'
+                aria-label='Re-index book'
+              >
+                <RefreshCwIcon className='size-3.5' />
+              </button>
+            )}
 
-            {/* Placeholder when empty and not running */}
-            <div className='pointer-events-none absolute inset-0 flex items-center justify-center transition-all duration-300 ease-out group-data-[empty=false]/composer:scale-0 group-data-[running=true]/composer:scale-0 group-data-[empty=false]/composer:opacity-0 group-data-[running=true]/composer:opacity-0'>
-              <ArrowUpIcon className='size-3.5 opacity-40' />
+            {draft.canSearchWeb && (
+              <WebSearchButton
+                active={webSearch}
+                onToggle={() => {
+                  setSearch(!webSearch);
+                  input.current?.focus({ preventScroll: true });
+                }}
+              />
+            )}
+            <ComposerPrimitive.Input
+              ref={input}
+              submitOnEnter={false}
+              onKeyDown={(e) =>
+                handleComposerEnter(
+                  e,
+                  (value) => runtime.composer.setText(value),
+                  () => {
+                    if (!isEmpty && !isRunning) e.currentTarget.form?.requestSubmit();
+                  },
+                )
+              }
+              placeholder={tablet ? _('Write or type a question…') : 'Ask about this book...'}
+              rows={tablet ? 4 : 1}
+              className={cn(
+                'text-base-content placeholder:text-base-content/40 min-w-0 resize-none bg-transparent outline-hidden',
+                tablet
+                  ? 'order-first w-full basis-full px-2 py-2 text-[16px] leading-6 select-text'
+                  : 'my-1 h-5 max-h-[200px] flex-1 text-sm leading-5',
+                tablet && 'min-h-[var(--writing-height)] max-h-[var(--writing-height)]',
+                tablet &&
+                  (expanded
+                    ? '[--writing-height:clamp(96px,calc(var(--visible-height,100dvh)-172px),320px)]'
+                    : '[--writing-height:clamp(72px,calc(var(--visible-height,100dvh)-252px),128px)]'),
+              )}
+            />
+            {tablet && (
+              <button
+                type='button'
+                className='text-base-content/65 hover:bg-base-300 ms-auto flex shrink-0 items-center justify-center rounded-full'
+                aria-label={expanded ? _('Collapse writing area') : _('Expand writing area')}
+                aria-expanded={expanded}
+                onClick={() => {
+                  setExpanded(!expanded);
+                  input.current?.focus({ preventScroll: true });
+                }}
+              >
+                {expanded ? <Minimize2Icon /> : <Maximize2Icon />}
+              </button>
+            )}
+            <div
+              className={cn(
+                'bg-base-content text-base-100 relative shrink-0 rounded-full',
+                tablet ? 'size-10 max-w-[20%]' : 'mb-0.5 size-7',
+              )}
+            >
+              {draft.notes.length > 0 && !isRunning && !isEmpty ? (
+                <button
+                  type='submit'
+                  aria-label={_('Send')}
+                  className='absolute inset-0 flex items-center justify-center'
+                >
+                  <ArrowUpIcon className='size-3.5' />
+                </button>
+              ) : (
+                <ComposerPrimitive.Send className='absolute inset-0 flex items-center justify-center transition-all duration-300 ease-out group-data-[empty=true]/composer:scale-0 group-data-[running=true]/composer:scale-0 group-data-[empty=true]/composer:opacity-0 group-data-[running=true]/composer:opacity-0'>
+                  <ArrowUpIcon className='size-3.5' />
+                </ComposerPrimitive.Send>
+              )}
+
+              <ComposerPrimitive.Cancel className='absolute inset-0 flex items-center justify-center transition-all duration-300 ease-out group-data-[running=false]/composer:scale-0 group-data-[running=false]/composer:opacity-0'>
+                <SquareIcon className='size-3' fill='currentColor' />
+              </ComposerPrimitive.Cancel>
+
+              {/* Placeholder when empty and not running */}
+              <div className='pointer-events-none absolute inset-0 flex items-center justify-center transition-all duration-300 ease-out group-data-[empty=false]/composer:scale-0 group-data-[running=true]/composer:scale-0 group-data-[empty=false]/composer:opacity-0 group-data-[running=true]/composer:opacity-0'>
+                <ArrowUpIcon className='size-3.5 opacity-40' />
+              </div>
             </div>
           </div>
         </div>
-      </div>
-    </ComposerPrimitive.Root>
+      </ComposerPrimitive.Root>
+    </>
   );
 };
 

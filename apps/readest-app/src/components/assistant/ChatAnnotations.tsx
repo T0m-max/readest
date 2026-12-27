@@ -15,6 +15,7 @@ import { Check, MessageSquareQuote, LocateFixed, X } from 'lucide-react';
 import { useTranslation } from '@/hooks/useTranslation';
 import { useAIChatStore } from '@/store/aiChatStore';
 import { handleComposerEnter } from './composerInput';
+import { isIPad } from './ipadComposer';
 import {
   captureAnnotation,
   resolveQuote,
@@ -119,6 +120,7 @@ export function QuoteEditor({
 }) {
   const _ = useTranslation();
   const [text, setText] = useState(pending.note.comment);
+  const tablet = isIPad();
   const [scope, setScope] = useState(pending.note.scope);
   const ref = useRef<HTMLFormElement>(null);
   const input = useRef<HTMLTextAreaElement>(null);
@@ -147,11 +149,13 @@ export function QuoteEditor({
     input.current?.focus({ preventScroll: true });
     window.addEventListener('resize', place);
     window.visualViewport?.addEventListener('resize', place);
+    if (tablet) window.visualViewport?.addEventListener('scroll', place);
     return () => {
       window.removeEventListener('resize', place);
       window.visualViewport?.removeEventListener('resize', place);
+      if (tablet) window.visualViewport?.removeEventListener('scroll', place);
     };
-  }, [pending]);
+  }, [pending, tablet]);
   return createPortal(
     <div
       className='pointer-events-auto fixed inset-0 z-[10000]'
@@ -169,7 +173,7 @@ export function QuoteEditor({
         ref={ref}
         role='dialog'
         aria-label={_('Add to chat')}
-        className='bg-base-100 text-base-content border-base-content/15 eink-bordered fixed flex w-80 max-w-[calc(100vw-20px)] flex-col gap-2 overflow-auto rounded-2xl border p-3 shadow-lg'
+        className={`bg-base-100 text-base-content border-base-content/15 eink-bordered fixed flex max-w-[calc(100vw-20px)] flex-col gap-2 overflow-auto rounded-2xl border p-3 shadow-lg ${tablet ? 'w-[28rem]' : 'w-80'}`}
         onSubmit={(e) => {
           e.preventDefault();
           e.stopPropagation();
@@ -182,7 +186,7 @@ export function QuoteEditor({
         </blockquote>
         <textarea
           ref={input}
-          className='placeholder:text-base-content/45 min-h-14 resize-none bg-transparent text-sm outline-none'
+          className={`placeholder:text-base-content/45 resize-none bg-transparent outline-none ${tablet ? 'min-h-28 select-text text-[16px] leading-6' : 'min-h-14 text-sm'}`}
           rows={3}
           placeholder={_('Ask about this selection…')}
           aria-label={_('Ask about this selection…')}

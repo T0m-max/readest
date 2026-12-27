@@ -299,6 +299,56 @@ it('quotes selected AI text with an independent comment before sending', async (
   );
 });
 
+it.each([
+  ['iPad', 'Mozilla/5.0 (iPad; CPU OS 18_0 like Mac OS X)', 5, true],
+  ['iPad requesting desktop site', 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15)', 5, true],
+  ['Mac', 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15)', 0, false],
+  ['iPhone', 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)', 5, false],
+] as const)('keeps the native writing field and its draft on %s', async (_device, ua, fingers, tablet) => {
+  const original = navigator;
+  const replacement = Object.create(original);
+  Object.defineProperties(replacement, {
+    userAgent: { value: ua },
+    maxTouchPoints: { value: fingers },
+  });
+  const device = vi.spyOn(window, 'navigator', 'get').mockReturnValue(replacement);
+  try {
+    render(<AIAssistant bookKey='book-1' />);
+    await screen.findByText(EMPTY_STATE);
+    const field = () =>
+      screen.getByPlaceholderText(tablet ? 'Write or type a question…' : 'Ask about this book...');
+    const input = field() as HTMLTextAreaElement;
+    const expand = screen.queryByRole('button', { name: 'Expand writing area' });
+    if (!tablet) {
+      expect(expand).toBeNull();
+      return;
+    }
+    expect(expand).toBeTruthy();
+    fireEvent.change(input, { target: { value: '知与行' } });
+    await waitFor(() => expect(input.form?.dataset['empty']).toBe('false'));
+    input.setSelectionRange(1, 2);
+    fireEvent.click(expand!);
+    expect(field()).toBe(input);
+    expect(document.activeElement).toBe(input);
+    expect([input.selectionStart, input.selectionEnd]).toEqual([1, 2]);
+    await act(async () => {
+      fireEvent.keyDown(input, { key: 'Enter', ctrlKey: true });
+    });
+    expect(input.value).toBe('知\n行');
+    fireEvent.click(screen.getByRole('button', { name: 'Collapse writing area' }));
+    expect(field()).toBe(input);
+    await waitFor(() => expect(input.value).toBe('知\n行'));
+    expect(chat.run).not.toHaveBeenCalled();
+    fireEvent.click(expand!);
+    fireEvent.keyDown(input, { key: 'Enter' });
+    await screen.findByText('Ready to read');
+    expect(chat.run).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole('button', { name: 'Collapse writing area' })).toBeNull();
+  } finally {
+    device.mockRestore();
+  }
+});
+
 it('shows the message box for a saved conversation with no messages yet', async () => {
   render(<AIAssistant bookKey='book-1' />);
 
