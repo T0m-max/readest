@@ -39,6 +39,7 @@ import { isIPad, useIPadKeyboard } from './ipadComposer';
 import type { ChatAnnotation } from '@/services/ai/chatAnnotations';
 import { MarkdownText } from './MarkdownText';
 import { Button } from '@/components/ui/button';
+import { Overlay } from '@/components/Overlay';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -264,16 +265,8 @@ const Composer: FC<ComposerProps> = ({ onClear, onResetIndex }) => {
 
   return (
     <>
-      {expanded && (
-        <div
-          aria-hidden='true'
-          className='fixed inset-0 z-30 bg-black/25'
-          onPointerDown={(e) => {
-            e.preventDefault();
-            setExpanded(false);
-          }}
-        />
-      )}
+      {/* Dismiss on click so Safari's tap cannot reach the notebook overlay underneath. */}
+      {expanded && <Overlay className='z-30 bg-black/25' onDismiss={() => setExpanded(false)} />}
       <ComposerPrimitive.Root
         className={cn(
           'group/composer mx-auto w-full',

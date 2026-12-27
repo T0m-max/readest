@@ -340,6 +340,15 @@ it.each([
     await waitFor(() => expect(input.value).toBe('知\n行'));
     expect(chat.run).not.toHaveBeenCalled();
     fireEvent.click(expand!);
+    // WebKit sends a click after touchend. Its target must remain mounted until then.
+    const backdrop = input.form!.previousElementSibling!;
+    fireEvent.pointerDown(backdrop, { pointerType: 'touch' });
+    expect(backdrop.isConnected).toBe(true);
+    fireEvent.click(backdrop);
+    expect(backdrop.isConnected).toBe(false);
+    expect(field()).toBe(input);
+    expect(input.value).toBe('知\n行');
+    fireEvent.click(expand!);
     fireEvent.keyDown(input, { key: 'Enter' });
     await screen.findByText('Ready to read');
     expect(chat.run).toHaveBeenCalledTimes(1);
