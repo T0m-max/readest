@@ -13,6 +13,18 @@ function baseAssistant(id: string): ReedyAssistantMessage {
 }
 
 describe('reedyStore — applyEventToMessages reducer', () => {
+  it('replaces only the current output item when inline sources arrive after streaming', () => {
+    const message = baseAssistant('a1');
+    message.parts = [{ type: 'text', text: '原文。外部事实【来源】' }];
+    const result = applyEventToMessages([message], 'a1', {
+      type: 'text_delta',
+      delta: '外部事实 [example.org](https://example.org)',
+      replaceTail: '外部事实【来源】'.length,
+    });
+    expect(result[0]).toMatchObject({
+      parts: [{ type: 'text', text: '原文。外部事实 [example.org](https://example.org)' }],
+    });
+  });
   it('returns the input array unchanged when no matching assistant message exists', () => {
     const before: ReedyMessage[] = [{ id: 'u1', role: 'user', text: 'hi', createdAt: 0 }];
     const after = applyEventToMessages(before, 'missing', {

@@ -5,6 +5,9 @@ import { z } from 'zod';
 import { beforeEach, expect, test, vi } from 'vitest';
 import { DEFAULT_AI_SETTINGS } from '@/services/ai/constants';
 import { getAIProvider } from '@/services/ai/providers';
+import { createTauriAdapter } from '@/services/ai/adapters/TauriChatAdapter';
+import { ReedySourceStore } from '@/services/ai/adapters/reedySourceStore';
+import { WebCitations } from '@/services/ai/webSearch';
 import { createReedyModels } from '@/services/reedy/models/registry';
 import { generateChatText } from '@/services/translators/custom/openaiCompatible';
 import { findCustomTranslator } from '@/store/customTranslatorStore';
@@ -48,6 +51,138 @@ const message = {
 beforeEach(() => {
   send.mockReset();
   vi.mocked(findCustomTranslator).mockReturnValue(translator);
+});
+
+test('keeps the original claim and ignores unsafe or malformed citation links', () => {
+  const citations = new WebCitations();
+  citations.observe({ type: 'text-start', id: 'm' });
+  citations.observe({ type: 'text-delta', id: 'm', text: '明代。' });
+  const annotations = [
+    { type: 'url_citation', start_index: 0, end_index: 2, url: 'https://example.org/a(b)' },
+    { type: 'url_citation', start_index: 90, end_index: 98, url: 'javascript:alert(1)' },
+    { type: 'url_citation', start_index: 4, end_index: 24, url: 'not-a-url' },
+  ];
+  expect(
+    citations.observe({ type: 'text-end', id: 'm', providerMetadata: { openai: { annotations } } }),
+  ).toEqual({
+    text: '明代 [example.org](https://example.org/a%28b%29)。',
+    replace: 3,
+  });
+});
+
+test('forces a native web search only on request and renders its inline citation beside the claim', async () => {
+  const text = '书外资料【网页】。后文';
+  const annotation = {
+    type: 'url_citation',
+    title: 'Source',
+    url: 'https://example.org/p',
+    start_index: 4,
+    end_index: 8,
+  };
+  const item = {
+    ...message,
+    status: 'completed',
+    content: [{ type: 'output_text', text, annotations: [annotation] }],
+  };
+  const search = {
+    type: 'web_search_call',
+    id: 'ws_1',
+    status: 'completed',
+    action: { type: 'search', query: '徐爱' },
+  };
+  const stream =
+    [
+      {
+        type: 'response.created',
+        response: {
+          id: 'resp_1',
+          created_at: 1,
+          model: translator.model,
+          status: 'in_progress',
+          output: [],
+        },
+      },
+      {
+        type: 'response.output_item.added',
+        output_index: 0,
+        item: { ...search, status: 'in_progress' },
+      },
+      { type: 'response.output_item.done', output_index: 0, item: search },
+      {
+        type: 'response.output_item.added',
+        output_index: 1,
+        item: { ...item, status: 'in_progress', content: [] },
+      },
+      {
+        type: 'response.output_text.delta',
+        item_id: 'msg_1',
+        content_index: 0,
+        output_index: 1,
+        delta: text,
+      },
+      {
+        type: 'response.output_text.annotation.added',
+        item_id: 'msg_1',
+        content_index: 0,
+        output_index: 1,
+        annotation_index: 0,
+        annotation,
+      },
+      { type: 'response.output_item.done', output_index: 1, item },
+      {
+        type: 'response.completed',
+        response: {
+          id: 'resp_1',
+          created_at: 1,
+          model: translator.model,
+          status: 'completed',
+          output: [search, item],
+          usage: { input_tokens: 9, output_tokens: 9, total_tokens: 18 },
+        },
+      },
+    ]
+      .map((event) => 'data: ' + JSON.stringify(event) + '\n\n')
+      .join('') + 'data: [DONE]\n\n';
+  const adapter = createTauriAdapter(() => ({
+    settings,
+    bookHash: 'b',
+    bookTitle: '传习录',
+    authorName: '王阳明',
+    currentPage: 5,
+    backend: {
+      kind: 'legacy-idb',
+      isIndexed: async () => false,
+      indexBook: vi.fn(),
+      clearBook: vi.fn(),
+    },
+    sourceStore: new ReedySourceStore(),
+  }));
+  for (const webSearch of [true, false]) {
+    send.mockResolvedValueOnce(
+      new Response(stream, { headers: { 'content-type': 'text/event-stream' } }),
+    );
+    const updates: unknown[] = [];
+    for await (const result of adapter.run({
+      messages: [
+        {
+          role: 'user',
+          content: [{ type: 'text', text: '上网查徐爱生平' }],
+          metadata: { custom: { webSearch } },
+        },
+      ],
+    } as never) as AsyncIterable<unknown>)
+      updates.push(result);
+    const body = request(webSearch ? 0 : 1);
+    expect(body.tools).toContainEqual(expect.objectContaining({ type: 'web_search' }));
+    expect(body.tool_choice).toEqual(webSearch ? { type: 'web_search' } : 'auto');
+    expect(body.store).toBe(false);
+    expect(JSON.stringify(body.input)).not.toContain('ONLY the provided passages');
+    expect(updates.at(-1)).toMatchObject({
+      content: [
+        { type: 'text', text: expect.stringMatching(/书外资料.*example\.org\/p\).*。后文/) },
+      ],
+    });
+  }
 });
 
 test('sends numbered comments and replays only the requested source in a Responses tool round trip', async () => {

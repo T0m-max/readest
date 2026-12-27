@@ -2,6 +2,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { cleanup, render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { page } from 'vitest/browser';
 import { Composer } from '@/services/reedy/ui/Composer';
+import { AgentThread } from '@/services/reedy/ui/AgentThread';
 import { MessageCard } from '@/services/reedy/ui/MessageCard';
 import {
   ChatScope,
@@ -22,6 +23,50 @@ vi.mock('@/hooks/useTranslation', () => ({ useTranslation: () => (s: string) => 
 vi.mock('@/store/aiChatStore', () => ({ useAIChatStore: () => null }));
 await import('@/styles/globals.css');
 afterEach(cleanup);
+
+it('requests web search for one question and returns focus to Reedy', () => {
+  const onSend = vi.fn();
+  render(
+    <ChatScope bookKey='web-1' agent canSearchWeb>
+      <Composer isRunning={false} onSend={onSend} onAbort={vi.fn()} />
+    </ChatScope>,
+  );
+  const toggle = screen.getByRole('button', { name: 'Search the web' });
+  fireEvent.click(toggle);
+  const field = screen.getByRole('textbox');
+  expect(document.activeElement).toBe(field);
+  fireEvent.change(field, { target: { value: '徐爱生平' } });
+  fireEvent.keyDown(field, { key: 'Enter' });
+  expect(onSend).toHaveBeenCalledExactlyOnceWith('徐爱生平', true);
+  expect(toggle.getAttribute('aria-pressed')).toBe('false');
+});
+
+it('jumps to offscreen questions using the compact conversation marks in Reedy', async () => {
+  await page.viewport(360, 600);
+  const messages = Array.from({ length: 32 }, (_, i) => ({
+    id: String(i),
+    role: 'user' as const,
+    createdAt: i,
+    text: 'Question ' + i,
+  }));
+  const { container } = render(
+    <div style={{ height: 420 }}>
+      <AgentThread messages={messages} isRunning={false} />
+    </div>,
+  );
+  const scroll = container.querySelector('.reedy-agent-thread')!;
+  await waitFor(() => expect(scroll.scrollTop).toBeGreaterThan(0));
+  expect(getComputedStyle(scroll).scrollbarWidth).toBe('none');
+  const first = await screen.findByRole('button', { name: /Question 0$/ });
+  fireEvent.click(first);
+  await waitFor(() => expect(scroll.scrollTop).toBeLessThan(2));
+  await waitFor(() => expect(first.getAttribute('aria-current')).toBe('true'));
+  await waitFor(() =>
+    expect(first.firstElementChild!.getBoundingClientRect().width).toBeGreaterThan(7),
+  );
+  fireEvent.click(screen.getByRole('button', { name: /Question 31$/ }));
+  await waitFor(() => expect(scroll.scrollTop).toBeGreaterThan(500));
+});
 
 it('insets Reedy replies on both sides of a narrow panel', async () => {
   await page.viewport(340, 540);

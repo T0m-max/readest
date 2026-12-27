@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from 'react';
 import { VList, type VListHandle } from 'virtua';
 import type { ReedyMessage } from '../store/reedyStore';
 import { MessageCard } from './MessageCard';
+import { ConversationRail } from '@/components/assistant/ConversationRail';
 
 /**
  * Virtua-virtualized thread scroller (Phase 4.2.b).
@@ -62,14 +63,28 @@ export function AgentThread({
     return <div className='flex h-full items-center justify-center'>{emptyState}</div>;
   }
 
+  const questions = messages.flatMap((m, index) =>
+    m.role === 'user'
+      ? [{ index, label: m.text || m.annotations?.[0]?.comment || m.annotations?.[0]?.text || '' }]
+      : [],
+  );
   return (
-    <VList ref={ref} className='reedy-agent-thread h-full w-full' onScroll={handleScroll}>
-      {messages.map((m) => (
-        <MessageCard key={m.id} message={m} onSourceClick={onSourceClick} />
-      ))}
-      {isRunning && messages.length > 0 && (
-        <div className='text-base-content/40 mb-4 px-3 text-[11px] italic'>Reedy is thinking…</div>
-      )}
-    </VList>
+    <div className='relative h-full w-full'>
+      <VList
+        ref={ref}
+        className='reedy-agent-thread chat-viewport no-scrollbar h-full w-full pe-1'
+        onScroll={handleScroll}
+      >
+        {messages.map((m) => (
+          <MessageCard key={m.id} message={m} onSourceClick={onSourceClick} />
+        ))}
+        {isRunning && messages.length > 0 && (
+          <div className='text-base-content/40 mb-4 px-3 text-[11px] italic'>
+            Reedy is thinking…
+          </div>
+        )}
+      </VList>
+      <ConversationRail questions={questions} virtual={ref} />
+    </div>
   );
 }

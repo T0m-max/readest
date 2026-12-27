@@ -152,7 +152,7 @@ function applyEventToAssistant(
 ): ReedyAssistantMessage {
   switch (event.type) {
     case 'text_delta':
-      return appendOrExtendText(msg, event.delta);
+      return appendOrExtendText(msg, event.delta, event.replaceTail);
     case 'tool_call':
       return {
         ...msg,
@@ -223,13 +223,17 @@ function applyEventToAssistant(
   }
 }
 
-function appendOrExtendText(msg: ReedyAssistantMessage, delta: string): ReedyAssistantMessage {
+function appendOrExtendText(
+  msg: ReedyAssistantMessage,
+  delta: string,
+  replaceTail = 0,
+): ReedyAssistantMessage {
   if (delta.length === 0) return msg;
   const last = msg.parts.at(-1);
   // Coalesce consecutive text deltas into one text part so the UI
   // re-renders the same React node instead of inflating the parts array.
   if (last && last.type === 'text') {
-    const updated = { ...last, text: last.text + delta };
+    const updated = { ...last, text: last.text.slice(0, last.text.length - replaceTail) + delta };
     return { ...msg, parts: [...msg.parts.slice(0, -1), updated] };
   }
   return { ...msg, parts: [...msg.parts, { type: 'text', text: delta }] };

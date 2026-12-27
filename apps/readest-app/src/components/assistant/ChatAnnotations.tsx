@@ -25,7 +25,12 @@ type Anchor = Pick<DOMRect, 'top' | 'bottom' | 'left' | 'right'>;
 export type PendingQuote = { note: ChatAnnotation; rect: Anchor };
 const empty: ChatAnnotation[] = [];
 const useDrafts = create<Record<string, ChatAnnotation[]>>(() => ({}));
-const Scope = createContext({ bookKey: '', address: '', allowUnindexed: false });
+const Scope = createContext({
+  bookKey: '',
+  address: '',
+  allowUnindexed: false,
+  canSearchWeb: false,
+});
 
 function useAddress(bookKey: string, agent: boolean) {
   const conversation = useAIChatStore((s) =>
@@ -67,10 +72,12 @@ export function useChatDraft() {
 export function ChatScope({
   bookKey,
   agent,
+  canSearchWeb = false,
   children,
 }: {
   bookKey: string;
   agent: boolean;
+  canSearchWeb?: boolean;
   children: ReactNode;
 }) {
   const address = useAddress(bookKey, agent);
@@ -88,7 +95,12 @@ export function ChatScope({
   );
   return (
     <Scope.Provider
-      value={{ bookKey, address, allowUnindexed: !!notes.length || opened === address || !!saved }}
+      value={{
+        bookKey,
+        address,
+        canSearchWeb,
+        allowUnindexed: !!notes.length || opened === address || !!saved,
+      }}
     >
       {children}
     </Scope.Provider>

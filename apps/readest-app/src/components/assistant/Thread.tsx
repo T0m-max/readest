@@ -1,7 +1,9 @@
 'use client';
 
 import { useTranslation } from '@/hooks/useTranslation';
-import { useEffect, useRef, type FC } from 'react';
+import { useEffect, useRef, useState, type FC } from 'react';
+import { WebSearchButton } from './WebSearchButton';
+import { ConversationRail } from './ConversationRail';
 import {
   ActionBarPrimitive,
   AssistantIf,
@@ -196,7 +198,7 @@ export const Thread: FC<ThreadProps> = ({
           <ThreadPrimitive.Viewport
             ref={viewportRef}
             autoScroll={false}
-            className='absolute inset-0 flex flex-col overflow-y-auto scroll-smooth pt-2'
+            className='chat-viewport no-scrollbar absolute inset-0 flex flex-col overflow-y-auto scroll-smooth pt-2 pe-1'
           >
             <ThreadPrimitive.Messages
               components={{
@@ -216,6 +218,7 @@ export const Thread: FC<ThreadProps> = ({
             />
           </ThreadPrimitive.Viewport>
 
+          <ThreadRail />
           <ScrollToBottomButton />
         </div>
 
@@ -223,6 +226,18 @@ export const Thread: FC<ThreadProps> = ({
       </AssistantIf>
     </ThreadPrimitive.Root>
   );
+};
+
+const ThreadRail = () => {
+  const messages = useThread((t) => t.messages);
+  const questions = messages.flatMap((m, index) => {
+    if (m.role !== 'user') return [];
+    const note = (m.metadata.custom['annotations'] as ChatAnnotation[] | undefined)?.[0];
+    const label =
+      m.content.find((c) => c.type === 'text')?.text || note?.comment || note?.text || '';
+    return [{ index, label }];
+  });
+  return <ConversationRail questions={questions} />;
 };
 
 interface ComposerProps {
@@ -234,6 +249,8 @@ const Composer: FC<ComposerProps> = ({ onClear, onResetIndex }) => {
   const _ = useTranslation();
   const draft = useChatDraft();
   const input = useQuoteFocus(draft.notes.length);
+  const [search, setSearch] = useState(false);
+  const webSearch = draft.canSearchWeb && search;
   const runtime = useThreadRuntime();
   const text = useAssistantState((s) => s.composer.text);
   const isEmpty = !text.trim() && !draft.notes.some((n) => n.comment);
@@ -243,15 +260,16 @@ const Composer: FC<ComposerProps> = ({ onClear, onResetIndex }) => {
     <ComposerPrimitive.Root
       className='group/composer animate-in fade-in slide-in-from-bottom-2 mx-auto mb-2 w-full duration-300'
       onSubmit={(e) => {
-        if (!draft.notes.length) return;
+        if (!draft.notes.length && !webSearch) return;
         e.preventDefault();
         if (isEmpty || isRunning) return;
         runtime.append({
           role: 'user',
           content: [{ type: 'text', text: text.trim() }],
-          metadata: { custom: { annotations: draft.notes } },
+          metadata: { custom: { annotations: draft.notes, webSearch } },
         });
         runtime.composer.setText('');
+        setSearch(false);
         draft.clear();
       }}
       data-empty={isEmpty}
@@ -286,6 +304,15 @@ const Composer: FC<ComposerProps> = ({ onClear, onResetIndex }) => {
             </button>
           )}
 
+          {draft.canSearchWeb && (
+            <WebSearchButton
+              active={webSearch}
+              onToggle={() => {
+                setSearch(!webSearch);
+                input.current?.focus({ preventScroll: true });
+              }}
+            />
+          )}
           <ComposerPrimitive.Input
             ref={input}
             submitOnEnter={false}

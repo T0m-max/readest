@@ -62,7 +62,12 @@ export const AssistantTextPart = memo(function AssistantTextPart({ text }: { tex
         remarkPlugins={[remarkGfm]}
         components={{
           a: ({ href, children }) => (
-            <a href={href} target='_blank' rel='noopener noreferrer'>
+            <a
+              className='text-primary underline underline-offset-2'
+              href={href}
+              target='_blank'
+              rel='noopener noreferrer'
+            >
               {children}
             </a>
           ),

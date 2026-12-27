@@ -96,6 +96,8 @@ const defaultComponents = memoizeMarkdownComponents({
     <a
       className={cn('text-primary font-medium underline underline-offset-4', className)}
       {...props}
+      target='_blank'
+      rel='noopener noreferrer'
     />
   ),
   blockquote: ({ className, ...props }) => (

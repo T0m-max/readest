@@ -1,4 +1,5 @@
 import { streamText, stepCountIs, type ModelMessage } from 'ai';
+import { WebCitations, webSearchForTurn } from '@/services/ai/webSearch';
 import type { ChatModel } from '../models/ChatModel';
 import type { PromptLayer, BuiltContext } from '../context';
 import { buildPromptContext } from '../context';
@@ -19,6 +20,7 @@ export interface RunTurnInput {
   sessionId: string;
   bookHash: string;
   userMessage: string;
+  webSearch?: boolean;
   annotatedTurn?: ReturnType<typeof import('@/services/ai/chatAnnotations').annotationTurn>;
   /**
    * Prior message history to seed the conversation. The runtime adds the
@@ -163,17 +165,27 @@ export class AgentRuntime {
     const extractCitations = this.opts.extractCitations ?? defaultExtractCitations;
 
     try {
+      const model = this.opts.model.getLanguageModel();
+      const web = webSearchForTurn(
+        model,
+        input.webSearch,
+        input.toolAllowlist == null || input.toolAllowlist.includes('web_search'),
+      );
+      const citations = new WebCitations();
       const result = streamText({
-        model: this.opts.model.getLanguageModel(),
-        system: ctx.system + (input.annotatedTurn?.instruction ?? ''),
+        model,
+        system: ctx.system + (input.annotatedTurn?.instruction ?? '') + (web?.instruction ?? ''),
         messages,
-        tools,
+        tools: web ? { ...tools, web_search: web.tool } : tools,
+        prepareStep: web?.prepareStep,
         stopWhen: stepCountIs(this.maxSteps),
         abortSignal: input.signal,
       });
 
       let stepIndex = 0;
       for await (const part of result.fullStream) {
+        const update = citations.observe(part);
+        if (update) yield events.textDelta(update.text, update.replace);
         switch (part.type) {
           case 'text-delta':
             if (part.text.length > 0) yield events.textDelta(part.text);

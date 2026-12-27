@@ -1287,6 +1287,8 @@
   "Open in {{name}}": "在 {{name}} 中打开",
   "Book Fingerprint": "书籍指纹",
   "Search the web": "网络搜索",
+  "Search the web for this question": "本次提问使用网络搜索",
+  "Jump to question": "跳转到提问",
   "App deeplink (readest://)": "应用深度链接 (readest://)",
   "Universal web link (https://)": "通用网页链接 (https://)",
   "Name cannot be empty.": "名称不能为空。",

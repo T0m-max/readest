@@ -9,6 +9,7 @@ import type { FoliateView } from '@/types/view';
 import { getAIProvider } from '../providers';
 import { aiLogger } from '../logger';
 import { buildSystemPrompt } from '../prompts';
+import { WebCitations, webSearchForTurn } from '../webSearch';
 import type { AISettings, ScoredChunk } from '../types';
 import type { RetrievalBackend } from './retrievalBackend';
 import type { ReedySourceStore } from './reedySourceStore';
@@ -40,9 +41,14 @@ export interface TauriAdapterOptions {
  */
 async function* replyText(parts: AsyncIterable<TextStreamPart<ToolSet>>): AsyncGenerator<string> {
   let text = '';
+  const citations = new WebCitations();
   for await (const part of parts) {
     if (part.type === 'error') throw part.error;
-    if (part.type === 'text-delta') {
+    const update = citations.observe(part);
+    if (update) {
+      text = text.slice(0, text.length - update.replace) + update.text;
+      yield text;
+    } else if (part.type === 'text-delta') {
       text += part.text;
       yield text;
     }
@@ -113,6 +119,13 @@ export function createTauriAdapter(getOptions: () => TauriAdapterOptions): ChatM
 
       try {
         let text = '';
+        const model = getAIProvider(settings).getModel();
+        const web = webSearchForTurn(
+          model,
+          lastUserMessage?.metadata?.custom?.['webSearch'] === true,
+        );
+        const webTools: ToolSet = web ? { web_search: web.tool } : {};
+        const instruction = turn.instruction + (web?.instruction ?? '');
 
         if (
           backend.kind === 'reedy' &&
@@ -122,7 +135,6 @@ export function createTauriAdapter(getOptions: () => TauriAdapterOptions): ChatM
         ) {
           // Reedy path: model calls lookupPassage on demand; sources flow
           // into the store via the tool's onResult hook.
-          const provider = getAIProvider(settings);
           const tool = backend.buildLookupTool({
             bookHash,
             turnId,
@@ -130,12 +142,13 @@ export function createTauriAdapter(getOptions: () => TauriAdapterOptions): ChatM
             spoilerBoundPosition: settings.spoilerProtection ? currentPage : undefined,
           });
           const systemPrompt =
-            buildReedySystemPrompt(bookTitle, authorName, currentPage) + turn.instruction;
-          const result = streamText({
-            model: provider.getModel(),
+            buildReedySystemPrompt(bookTitle, authorName, currentPage) + instruction;
+          const result = streamText<ToolSet>({
+            model,
             system: systemPrompt,
             messages: aiMessages,
-            tools: { lookupPassage: tool, ...turn.tools },
+            tools: { lookupPassage: tool, ...turn.tools, ...webTools },
+            prepareStep: web?.prepareStep,
             stopWhen: stepCountIs(3),
             abortSignal,
           });
@@ -189,15 +202,18 @@ export function createTauriAdapter(getOptions: () => TauriAdapterOptions): ChatM
             };
           }
           const systemPrompt =
-            buildSystemPrompt(bookTitle, authorName, chunks, currentPage, notes.length > 0) +
-            turn.instruction;
+            buildSystemPrompt(bookTitle, authorName, chunks, currentPage, notes.length > 0, !!web) +
+            instruction;
 
-          const provider = getAIProvider(settings);
           const result = streamText({
-            model: provider.getModel(),
+            model,
             system: systemPrompt,
             messages: aiMessages,
-            ...(hasTools && { tools: turn.tools, stopWhen: stepCountIs(4) }),
+            ...((hasTools || web) && {
+              tools: { ...turn.tools, ...webTools },
+              stopWhen: stepCountIs(4),
+            }),
+            prepareStep: web?.prepareStep,
             abortSignal,
           });
           for await (const reply of replyText(result.fullStream)) {

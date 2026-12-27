@@ -15,7 +15,7 @@ export type PermissionLevel = 'read' | 'navigate' | 'write';
  */
 export type ReedyEvent =
   | { type: 'turn_start'; sessionId: string; assistantMessageId: string }
-  | { type: 'text_delta'; delta: string }
+  | { type: 'text_delta'; delta: string; replaceTail?: number }
   | {
       type: 'tool_call';
       id: string;
@@ -67,8 +67,8 @@ export const events = {
   turnStart(sessionId: string, assistantMessageId: string): ReedyEvent {
     return { type: 'turn_start', sessionId, assistantMessageId };
   },
-  textDelta(delta: string): ReedyEvent {
-    return { type: 'text_delta', delta };
+  textDelta(delta: string, replaceTail?: number): ReedyEvent {
+    return { type: 'text_delta', delta, ...(replaceTail && { replaceTail }) };
   },
   toolCall(args: {
     id: string;

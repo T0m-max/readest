@@ -17,6 +17,8 @@ import { useReaderStore } from '@/store/readerStore';
 import { useBookProgress } from '@/store/readerProgressStore';
 import { useAIChatStore } from '@/store/aiChatStore';
 import { syncAssistantBook } from '@/services/ai/bookSyncRuntime';
+import { isModernGPT, isOpenAIEndpoint } from '@/services/ai/selfHosted';
+import { findCustomTranslator } from '@/store/customTranslatorStore';
 import { aiLogger, createTauriAdapter } from '@/services/ai';
 import {
   LegacyIdbBackend,
@@ -369,8 +371,16 @@ const AIAssistant = ({ bookKey }: AIAssistantProps) => {
     isTauriAppPlatform() &&
     !!bookData?.bookDoc;
 
+  const ai = settings?.aiSettings;
+  const translator = ai?.openrouterTranslatorId
+    ? findCustomTranslator(ai.openrouterTranslatorId)
+    : undefined;
+  const canSearchWeb =
+    ai?.provider === 'openrouter' &&
+    isOpenAIEndpoint(translator?.baseUrl ?? ai.openrouterBaseUrl) &&
+    isModernGPT(translator?.model ?? ai.openrouterModel ?? '');
   return (
-    <ChatScope bookKey={bookKey} agent={useAgentRuntime}>
+    <ChatScope bookKey={bookKey} agent={useAgentRuntime} canSearchWeb={canSearchWeb}>
       {useAgentRuntime ? (
         <ReedyAgentAssistantBridge bookKey={bookKey} />
       ) : (

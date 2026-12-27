@@ -3,6 +3,7 @@
 import { useCallback, useState, type KeyboardEvent } from 'react';
 import { QuoteCards, useChatDraft, MessageSelection } from '@/components/assistant/ChatAnnotations';
 import { handleComposerEnter, useQuoteFocus } from '@/components/assistant/composerInput';
+import { WebSearchButton } from '@/components/assistant/WebSearchButton';
 import { Send, Square, WandSparkles } from 'lucide-react';
 
 /**
@@ -34,9 +35,11 @@ export function Composer({
   skills,
   activeSkillId,
   onSkillSelect,
+  allowWebSearch = true,
 }: {
   isRunning: boolean;
-  onSend: (text: string) => void;
+  onSend: (text: string, webSearch?: boolean) => void;
+  allowWebSearch?: boolean;
   onAbort: () => void;
   disabled?: boolean;
   skills?: Skill[];
@@ -45,15 +48,19 @@ export function Composer({
 }) {
   const draft = useChatDraft();
   const input = useQuoteFocus(draft.notes.length, disabled);
+  const [search, setSearch] = useState(false);
+  const canSearch = draft.canSearchWeb && allowWebSearch;
   const hasComment = draft.notes.some((n) => n.comment);
   const [text, setText] = useState('');
 
   const send = useCallback(() => {
     const trimmed = text.trim();
     if (!hasComment && trimmed.length === 0) return;
-    onSend(trimmed);
+    if (canSearch && search) onSend(trimmed, true);
+    else onSend(trimmed);
+    setSearch(false);
     setText('');
-  }, [text, onSend, hasComment]);
+  }, [text, onSend, hasComment, search, canSearch]);
 
   const handleKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>): void => {
     if (e.key === 'Escape' && isRunning) {
@@ -96,6 +103,15 @@ export function Composer({
       )}
 
       <div className='border-base-content/10 bg-base-200/40 eink-bordered flex items-end gap-1 rounded-md border px-2 py-1.5'>
+        {canSearch && (
+          <WebSearchButton
+            active={search}
+            onToggle={() => {
+              setSearch(!search);
+              input.current?.focus({ preventScroll: true });
+            }}
+          />
+        )}
         <textarea
           ref={input}
           className='text-base-content placeholder:text-base-content/40 max-h-40 min-h-[1.75rem] min-w-0 flex-1 field-sizing-content resize-none bg-transparent text-sm outline-hidden'

@@ -55,6 +55,34 @@ beforeEach(() => {
 });
 
 describe('AgentRuntime — happy path', () => {
+  it('offers hosted web search for Responses without bypassing a restricted skill', async () => {
+    const model = {
+      ...fakeModel(),
+      getLanguageModel: () =>
+        ({ provider: 'openai.responses', modelId: 'gpt-6.2-sol' }) as unknown as ReturnType<
+          ChatModel['getLanguageModel']
+        >,
+    };
+    const runtime = new AgentRuntime({
+      model,
+      tools: new ToolRegistry(),
+      layers: [createPolicyLayer('Read')],
+    });
+    for (const toolAllowlist of [null, []]) {
+      streamTextMock.mockReturnValue({ fullStream: asyncIter([]) });
+      await drain(
+        runtime.runTurn({
+          sessionId: 's',
+          bookHash: 'b',
+          userMessage: 'search online',
+          toolAllowlist,
+        }),
+      );
+      const call = streamTextMock.mock.calls.at(-1)![0];
+      expect(!!call.tools?.web_search).toBe(toolAllowlist === null);
+      expect(call.system.includes('web_search')).toBe(toolAllowlist === null);
+    }
+  });
   it('keeps a quoted answer and its question together and obeys the active skill allowlist', async () => {
     const runtime = new AgentRuntime({
       model: fakeModel(),

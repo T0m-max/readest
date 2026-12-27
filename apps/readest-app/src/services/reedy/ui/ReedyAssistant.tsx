@@ -328,7 +328,7 @@ export function ReedyAssistant({
   }, [reedy, bookDoc, bookHash, models.embedding]);
 
   const handleSend = useCallback(
-    (text: string) => {
+    (text: string, webSearch = false) => {
       if (!runtime) return;
       const previous = draft.notes.length
         ? messages.flatMap((m) =>
@@ -356,6 +356,7 @@ export function ReedyAssistant({
         sessionId: bookHash,
         bookHash,
         userMessage: text,
+        webSearch,
         ...(annotatedTurn && { annotatedTurn, annotations: draft.notes }),
         history: messages
           .slice(-10)
@@ -420,6 +421,9 @@ export function ReedyAssistant({
       </div>
       <Composer
         isRunning={isRunning}
+        allowWebSearch={
+          !activeSkill?.toolAllowlist || activeSkill.toolAllowlist.includes('web_search')
+        }
         onSend={handleSend}
         onAbort={abort}
         skills={availableSkills.map((s) => ({

@@ -21,6 +21,7 @@ export function useReedyTurn(runtime: AgentRuntime | null) {
       sessionId: string;
       bookHash: string;
       userMessage: string;
+      webSearch?: boolean;
       annotations?: import('@/services/ai/chatAnnotations').ChatAnnotation[];
       annotatedTurn?: RunTurnInput['annotatedTurn'];
       history?: RunTurnInput['history'];
@@ -41,6 +42,7 @@ export function useReedyTurn(runtime: AgentRuntime | null) {
         sessionId: args.sessionId,
         bookHash: args.bookHash,
         userMessage: args.userMessage,
+        webSearch: args.webSearch,
         annotatedTurn: args.annotatedTurn,
         history: args.history,
         signal: controller.signal,
