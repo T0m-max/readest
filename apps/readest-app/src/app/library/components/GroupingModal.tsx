@@ -69,13 +69,16 @@ const GroupingModal: React.FC<GroupingModalProps> = ({
     },
   });
   const editorRef = useRef<HTMLInputElement>(null);
+  const listRef = useRef<HTMLUListElement>(null);
   const iconSize = useResponsiveSize(16);
 
   const allGroups = getGroups();
   const currentGroups = getGroupsByParent(currentPath);
   const groupNameUpdatedAt = useMemo(() => buildGroupNameUpdatedAt(libraryBooks), [libraryBooks]);
   const sortedCurrentGroups = [...currentGroups].sort(
-    (a, b) => (groupNameUpdatedAt.get(b.name) ?? 0) - (groupNameUpdatedAt.get(a.name) ?? 0),
+    (a, b) =>
+      Number(b.id === newGroup?.id) - Number(a.id === newGroup?.id) ||
+      (groupNameUpdatedAt.get(b.name) ?? 0) - (groupNameUpdatedAt.get(a.name) ?? 0),
   );
   const currentGroupsList =
     newGroup &&
@@ -218,6 +221,7 @@ const GroupingModal: React.FC<GroupingModalProps> = ({
         setNewGroup(newGroup);
         setSelectedGroup(newGroup);
         setShowInput(false);
+        if (listRef.current) listRef.current.scrollTop = 0;
         const parentGroup = getParentPath(groupName);
         if (parentGroup) {
           setCurrentPath(parentGroup);
@@ -294,7 +298,7 @@ const GroupingModal: React.FC<GroupingModalProps> = ({
       <div
         ref={divRef}
         className={clsx(
-          'modal-box bg-base-100 overflow-y-auto rounded-2xl shadow-xl',
+          'modal-box bg-base-100 flex flex-col overflow-y-auto rounded-2xl shadow-xl',
           'max-h-[85%] w-[95%] min-w-64 max-w-[440px] p-6 sm:w-[70%]',
         )}
       >
@@ -404,7 +408,10 @@ const GroupingModal: React.FC<GroupingModalProps> = ({
         )}
 
         {/* Groups list */}
-        <ul className='groups-list mt-4 grid grid-cols-2 gap-2 overflow-x-hidden'>
+        <ul
+          ref={listRef}
+          className='groups-list mt-4 grid min-h-11 grid-cols-2 gap-2 overflow-y-auto overscroll-contain empty:hidden'
+        >
           {currentGroupsList.map((group, index) => {
             const displayName = getDisplayName(group.name);
             const hasChildren = allGroups.some((g) => g.name.startsWith(group.name + '/'));
@@ -443,7 +450,7 @@ const GroupingModal: React.FC<GroupingModalProps> = ({
         </ul>
 
         {/* Footer actions */}
-        <div className='mt-6 flex justify-end gap-x-8 p-2'>
+        <div className='mt-6 flex shrink-0 justify-end gap-x-8 p-2'>
           <button onClick={onCancel} className='flex items-center'>
             {_('Cancel')}
           </button>
