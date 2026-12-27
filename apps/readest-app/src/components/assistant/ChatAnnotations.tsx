@@ -14,6 +14,7 @@ import { create } from 'zustand';
 import { Check, MessageSquareQuote, LocateFixed, X } from 'lucide-react';
 import { useTranslation } from '@/hooks/useTranslation';
 import { useAIChatStore } from '@/store/aiChatStore';
+import { handleComposerEnter } from './composerInput';
 import {
   captureAnnotation,
   resolveQuote,
@@ -175,12 +176,7 @@ export function QuoteEditor({
           aria-label={_('Ask about this selection…')}
           value={text}
           onChange={(e) => setText(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
-              e.preventDefault();
-              ref.current?.requestSubmit();
-            }
-          }}
+          onKeyDown={(e) => handleComposerEnter(e, setText, () => ref.current?.requestSubmit())}
         />
         <div className='flex items-center gap-1.5'>
           <select

@@ -30,6 +30,7 @@ import {
 } from 'lucide-react';
 
 import { useChatDraft, QuoteText, MessageSelection, QuoteCards } from './ChatAnnotations';
+import { handleComposerEnter, useQuoteFocus } from './composerInput';
 import type { ChatAnnotation } from '@/services/ai/chatAnnotations';
 import { MarkdownText } from './MarkdownText';
 import { Button } from '@/components/ui/button';
@@ -232,6 +233,7 @@ interface ComposerProps {
 const Composer: FC<ComposerProps> = ({ onClear, onResetIndex }) => {
   const _ = useTranslation();
   const draft = useChatDraft();
+  const input = useQuoteFocus(draft.notes.length);
   const runtime = useThreadRuntime();
   const text = useAssistantState((s) => s.composer.text);
   const isEmpty = !text.trim() && !draft.notes.some((n) => n.comment);
@@ -285,6 +287,17 @@ const Composer: FC<ComposerProps> = ({ onClear, onResetIndex }) => {
           )}
 
           <ComposerPrimitive.Input
+            ref={input}
+            submitOnEnter={false}
+            onKeyDown={(e) =>
+              handleComposerEnter(
+                e,
+                (value) => runtime.composer.setText(value),
+                () => {
+                  if (!isEmpty && !isRunning) e.currentTarget.form?.requestSubmit();
+                },
+              )
+            }
             placeholder='Ask about this book...'
             rows={1}
             className='text-base-content placeholder:text-base-content/40 my-1 h-5 max-h-[200px] min-w-0 flex-1 resize-none bg-transparent text-sm leading-5 outline-hidden'

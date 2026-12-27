@@ -1,6 +1,8 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { cleanup, render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { page } from 'vitest/browser';
+import { Composer } from '@/services/reedy/ui/Composer';
+import { MessageCard } from '@/services/reedy/ui/MessageCard';
 import {
   ChatScope,
   MessageSelection,
@@ -20,6 +22,80 @@ vi.mock('@/hooks/useTranslation', () => ({ useTranslation: () => (s: string) => 
 vi.mock('@/store/aiChatStore', () => ({ useAIChatStore: () => null }));
 await import('@/styles/globals.css');
 afterEach(cleanup);
+
+it('insets Reedy replies on both sides of a narrow panel', async () => {
+  await page.viewport(340, 540);
+  const { container } = render(
+    <MessageCard
+      message={{
+        id: 'reply',
+        role: 'assistant',
+        createdAt: 1,
+        parts: [{ type: 'text', text: '知行合一' }],
+      }}
+    />,
+  );
+  const panel = container.getBoundingClientRect();
+  const body = (await screen.findByText('知行合一')).getBoundingClientRect();
+  expect(body.left - panel.left).toBeGreaterThanOrEqual(10);
+  expect(panel.right - body.right).toBeGreaterThanOrEqual(10);
+});
+
+it('moves focus from a confirmed quote to Reedy and waits for a separate Enter to send', async () => {
+  const onSend = vi.fn();
+  render(
+    <ChatScope bookKey='reedy-1' agent>
+      <QuoteText id='answer' speaker='assistant'>
+        <p>知行合一</p>
+      </QuoteText>
+      <Composer isRunning={false} onSend={onSend} onAbort={vi.fn()} />
+    </ChatScope>,
+  );
+  const input = screen.getByPlaceholderText('Ask Reedy about this book…');
+  expect(document.activeElement).not.toBe(input);
+  const range = document.createRange();
+  range.selectNodeContents(screen.getByText('知行合一'));
+  document.getSelection()!.removeAllRanges();
+  document.getSelection()!.addRange(range);
+  fireEvent.click(await screen.findByRole('button', { name: 'Add to chat' }));
+  const editor = await screen.findByPlaceholderText('Ask about this selection…');
+  fireEvent.change(editor, { target: { value: '如何理解？' } });
+  fireEvent.keyDown(editor, { key: 'Enter', ctrlKey: true });
+  expect((editor as HTMLTextAreaElement).value).toBe('如何理解？\n');
+  fireEvent.keyDown(editor, { key: 'Enter' });
+  await screen.findByRole('button', { name: 'Remove quote' });
+  expect(document.activeElement).toBe(input);
+  expect(onSend).not.toHaveBeenCalled();
+  fireEvent.keyDown(input, { key: 'Enter' });
+  expect(onSend).toHaveBeenCalledExactlyOnceWith('');
+});
+
+it('inserts a newline at the selection and sends only on a fresh Enter outside IME composition', () => {
+  const onSend = vi.fn();
+  const onAbort = vi.fn();
+  const { rerender } = render(<Composer isRunning={false} onSend={onSend} onAbort={onAbort} />);
+  const input = screen.getByRole<HTMLTextAreaElement>('textbox');
+  fireEvent.keyDown(input, { key: 'Enter' });
+  fireEvent.change(input, { target: { value: '知与行' } });
+  input.setSelectionRange(1, 2);
+  fireEvent.keyDown(input, { key: 'Enter', ctrlKey: true });
+  expect(input.value).toBe('知\n行');
+  expect(input.selectionStart).toBe(2);
+  fireEvent.keyDown(input, { key: 'Enter', isComposing: true });
+  fireEvent.keyDown(input, { key: 'Enter', keyCode: 229 });
+  fireEvent.keyDown(input, { key: 'Enter', repeat: true });
+  expect(onSend).not.toHaveBeenCalled();
+  fireEvent.keyDown(input, { key: 'Enter' });
+  expect(onSend).toHaveBeenCalledExactlyOnceWith('知\n行');
+  expect(input.value).toBe('');
+  rerender(<Composer isRunning onSend={onSend} onAbort={onAbort} />);
+  fireEvent.change(input, { target: { value: 'next' } });
+  fireEvent.keyDown(input, { key: 'Enter' });
+  expect(onSend).toHaveBeenCalledTimes(1);
+  expect(onAbort).not.toHaveBeenCalled();
+  fireEvent.keyDown(input, { key: 'Escape' });
+  expect(onAbort).toHaveBeenCalledTimes(1);
+});
 
 it('retains an iframe selection across focus changes and reads the verified chapter after reflow', async () => {
   const { container } = render(<iframe title='reader' />);

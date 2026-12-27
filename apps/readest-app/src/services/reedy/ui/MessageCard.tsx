@@ -38,7 +38,7 @@ export const MessageCard = memo(function MessageCard({
   }
 
   return (
-    <div className='animate-in fade-in mb-4 flex w-full duration-200'>
+    <div className='animate-in fade-in mb-4 flex w-full px-3 duration-200'>
       <div className='flex w-full min-w-0 flex-col gap-1'>
         {message.parts.map((part, i) =>
           part.type === 'text' ? (

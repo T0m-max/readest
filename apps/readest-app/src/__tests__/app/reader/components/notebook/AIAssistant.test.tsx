@@ -159,8 +159,9 @@ it('sends a book comment from a draft with no index or main question, and saves 
   await screen.findByText('Start Indexing');
   fireEvent.click(screen.getByText('Draft'));
   await screen.findByPlaceholderText('Ask about this book...');
+  await waitFor(() => expect(document.activeElement).toBe(messageBox()));
   expect(chat.run).not.toHaveBeenCalled();
-  fireEvent.click(await screen.findByRole('button', { name: 'Send' }));
+  fireEvent.keyDown(messageBox(), { key: 'Enter' });
   await screen.findByText('Ready to read');
   expect(chat.run).toHaveBeenCalledWith(
     expect.objectContaining({

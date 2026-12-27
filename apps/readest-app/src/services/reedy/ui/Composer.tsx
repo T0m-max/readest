@@ -2,6 +2,7 @@
 
 import { useCallback, useState, type KeyboardEvent } from 'react';
 import { QuoteCards, useChatDraft, MessageSelection } from '@/components/assistant/ChatAnnotations';
+import { handleComposerEnter, useQuoteFocus } from '@/components/assistant/composerInput';
 import { Send, Square, WandSparkles } from 'lucide-react';
 
 /**
@@ -21,9 +22,9 @@ type Skill = ComposerSkill;
  * Multi-line input + send/abort button + skill chip row (Phase 4.2.h).
  *
  * Keyboard:
- *   - Cmd/Ctrl + Enter → send
- *   - Esc              → abort if a turn is running, otherwise blur
- *   - Enter alone      → newline (per the plan's UX)
+ *   - Enter → send
+ *   - Ctrl + Enter or Shift + Enter → newline
+ *   - Esc → abort a running turn
  */
 export function Composer({
   isRunning,
@@ -43,6 +44,7 @@ export function Composer({
   onSkillSelect?: (id: string | null) => void;
 }) {
   const draft = useChatDraft();
+  const input = useQuoteFocus(draft.notes.length, disabled);
   const hasComment = draft.notes.some((n) => n.comment);
   const [text, setText] = useState('');
 
@@ -54,15 +56,14 @@ export function Composer({
   }, [text, onSend, hasComment]);
 
   const handleKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>): void => {
-    if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+    if (e.key === 'Escape' && isRunning) {
       e.preventDefault();
-      if (!disabled && !isRunning) send();
-    } else if (e.key === 'Escape') {
-      if (isRunning) {
-        e.preventDefault();
-        onAbort();
-      }
+      onAbort();
+      return;
     }
+    handleComposerEnter(e, setText, () => {
+      if (!disabled && !isRunning) send();
+    });
   };
 
   return (
@@ -96,7 +97,8 @@ export function Composer({
 
       <div className='border-base-content/10 bg-base-200/40 eink-bordered flex items-end gap-1 rounded-md border px-2 py-1.5'>
         <textarea
-          className='text-base-content placeholder:text-base-content/40 max-h-40 min-h-[1.75rem] flex-1 resize-none bg-transparent text-sm outline-hidden'
+          ref={input}
+          className='text-base-content placeholder:text-base-content/40 max-h-40 min-h-[1.75rem] min-w-0 flex-1 field-sizing-content resize-none bg-transparent text-sm outline-hidden'
           rows={1}
           placeholder='Ask Reedy about this book…'
           value={text}
@@ -120,7 +122,7 @@ export function Composer({
             className='btn btn-primary btn-sm size-7 min-h-0 rounded-full p-0 disabled:opacity-40'
             onClick={send}
             disabled={disabled || (!hasComment && text.trim().length === 0)}
-            title='Send (⌘/Ctrl + Enter)'
+            title='Send (Enter)'
             aria-label='Send'
           >
             <Send className='size-3' />
