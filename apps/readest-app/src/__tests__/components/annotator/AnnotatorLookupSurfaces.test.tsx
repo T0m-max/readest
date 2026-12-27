@@ -14,7 +14,7 @@
  * surface on the frame it opened.
  */
 
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, renderHook, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { eventDispatcher } from '@/utils/event';
 import type { TextSelection } from '@/utils/sel';
@@ -159,11 +159,12 @@ vi.mock('@/store/bookDataStore', () => {
 
 vi.mock('@/store/readerStore', () => {
   const state = {
-    getView: () => ({
-      deselect: h.deselect,
-      getCFI: () => 'epubcfi(/6/2!/4/2)',
-      renderer: h.renderer,
-    }),
+    getView: () =>
+      Object.assign(document.createElement('div'), {
+        deselect: h.deselect,
+        getCFI: () => 'epubcfi(/6/2!/4/2)',
+        renderer: h.renderer,
+      }),
     getViewsById: () => [],
     getViewSettings: () => h.viewSettings,
   };
@@ -181,8 +182,7 @@ vi.mock('@/store/readerProgressStore', () => ({
 vi.mock('@/store/notebookStore', () => ({
   useNotebookStore: Object.assign(
     () => ({
-      setNotebookVisible: vi.fn(),
-      setNotebookActiveTab: vi.fn(),
+      ...h.notebook,
       setNotebookNewAnnotation: vi.fn(),
       setNotebookNewHighlightIds: vi.fn(),
     }),
@@ -431,6 +431,7 @@ vi.mock('@/app/reader/components/annotator/ProofreadPopup', () => ({
 }));
 
 import Annotator from '@/app/reader/components/annotator/Annotator';
+import { useBookDraft } from '@/components/assistant/ChatAnnotations';
 import { useXRayStore } from '@/services/xray/xrayService';
 import { useDictionaryDockStore } from '@/store/dictionaryDockStore';
 
@@ -537,6 +538,23 @@ describe('instant AI questions', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
     expect(screen.queryByRole('dialog', { name: 'Add to chat' })).toBeNull();
     expect(h.isTextSelected.current).toBe(false);
+    expect(h.notebook.setNotebookVisible).not.toHaveBeenCalled();
+  });
+
+  test('opens the AI tab for this book only after confirming a question', async () => {
+    settings.aiSettings.enabled = true;
+    const { result } = renderHook(() => useBookDraft('book-1', false));
+    render(<Annotator bookKey='book-1' contentInsets={{ top: 0, right: 0, bottom: 0, left: 0 }} />);
+    await selectWord('知是行之始');
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: '如何理解？' } });
+    expect(h.notebook.setNotebookVisible).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Add to chat' }));
+    expect(screen.queryByRole('dialog', { name: 'Add to chat' })).toBeNull();
+    expect(result.current.notes).toMatchObject([{ text: '知是行之始', comment: '如何理解？' }]);
+    act(() => result.current.clear());
+    expect(h.sidebar.setSideBarBookKey).toHaveBeenCalledWith('book-1');
+    expect(h.notebook.setNotebookActiveTab).toHaveBeenCalledWith('ai');
+    expect(h.notebook.setNotebookVisible).toHaveBeenCalledWith(true);
   });
 
   test('a saved AI action still offers the toolbar when AI is switched off', async () => {

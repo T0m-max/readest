@@ -3299,7 +3299,10 @@ const Annotator: React.FC<{ bookKey: string; contentInsets: Insets; gridInsets?:
       {pendingQuote && (
         <QuoteEditor
           pending={pendingQuote}
-          onSave={draft.save}
+          onSave={(note) => {
+            draft.save(note);
+            showChat();
+          }}
           onClose={() => {
             setPendingQuote(null);
             handleDismissPopupAndSelection();
