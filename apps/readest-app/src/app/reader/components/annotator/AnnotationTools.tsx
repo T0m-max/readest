@@ -6,7 +6,14 @@ import { FiShare } from 'react-icons/fi';
 import { MdQrCode2 } from 'react-icons/md';
 import { FiImage } from 'react-icons/fi';
 import { PiHighlighterFill } from 'react-icons/pi';
-import { LuBookA, LuBookOpenText, LuBookPlus, LuScanSearch, LuSparkles } from 'react-icons/lu';
+import {
+  LuBookA,
+  LuBookOpenText,
+  LuBookPlus,
+  LuMessageSquareQuote,
+  LuScanSearch,
+  LuSparkles,
+} from 'react-icons/lu';
 import { BsPencilSquare } from 'react-icons/bs';
 import { BsTranslate } from 'react-icons/bs';
 import { FaHeadphones } from 'react-icons/fa6';
@@ -146,9 +153,15 @@ export const annotationToolButtons = createAnnotationToolButtons([
   },
 ]);
 
-export const annotationToolQuickActions = annotationToolButtons.filter(
-  (button) => button.quickAction,
-);
+export const annotationToolQuickActions = [
+  ...annotationToolButtons.filter((button) => button.quickAction),
+  {
+    type: 'askai' as const,
+    label: _('Ask AI'),
+    tooltip: _('Select text to ask a question before adding it to chat'),
+    Icon: LuMessageSquareQuote,
+  },
+];
 
 // The quick actions to offer here: System Dictionary needs the OS's (#8016).
 export const getOfferedQuickActions = () =>

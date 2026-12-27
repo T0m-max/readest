@@ -94,6 +94,7 @@ const h = vi.hoisted(() => ({
 }));
 
 const settings = {
+  aiSettings: { enabled: false },
   globalReadSettings: {
     highlightStyle: 'highlight',
     highlightStyles: { highlight: 'yellow', underline: 'green', squiggly: 'blue' },
@@ -483,6 +484,7 @@ const republishSelectionWithSuppressedHandles = async () => {
 };
 
 beforeEach(() => {
+  settings.aiSettings.enabled = false;
   h.actions = null;
   h.appService = {};
   h.onNativeTouch = null;
@@ -512,6 +514,38 @@ beforeEach(() => {
 });
 
 afterEach(cleanup);
+
+describe('instant AI questions', () => {
+  beforeEach(() => {
+    h.viewSettings.enableAnnotationQuickActions = true;
+    h.viewSettings.annotationQuickAction = 'askai';
+  });
+
+  test('opens the question editor on selection and preserves input when native handles disappear', async () => {
+    settings.aiSettings.enabled = true;
+    render(<Annotator bookKey='book-1' contentInsets={{ top: 0, right: 0, bottom: 0, left: 0 }} />);
+    await selectWord('知是行之始');
+    const dialog = screen.getByRole('dialog', { name: 'Add to chat' });
+    expect(dialog.textContent).toContain('知是行之始');
+    expect(screen.queryByTestId('annotation-toolbar')).toBeNull();
+    const question = screen.getByRole('textbox');
+    fireEvent.change(question, { target: { value: '如何理解？' } });
+    await republishSelectionWithSuppressedHandles();
+    expect(screen.getByRole('dialog', { name: 'Add to chat' })).toBe(dialog);
+    expect((question as HTMLTextAreaElement).value).toBe('如何理解？');
+    expect(screen.queryByTestId('annotation-toolbar')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(screen.queryByRole('dialog', { name: 'Add to chat' })).toBeNull();
+    expect(h.isTextSelected.current).toBe(false);
+  });
+
+  test('a saved AI action still offers the toolbar when AI is switched off', async () => {
+    render(<Annotator bookKey='book-1' contentInsets={{ top: 0, right: 0, bottom: 0, left: 0 }} />);
+    await selectWord();
+    expect(screen.getByTestId('annotation-toolbar')).toBeTruthy();
+    expect(screen.queryByRole('dialog', { name: 'Add to chat' })).toBeNull();
+  });
+});
 
 // A marked word keeps its sentences with saving off (#7691).
 test.each([

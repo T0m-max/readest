@@ -596,6 +596,12 @@ const ControlPanel: React.FC<SettingsPanelPanelProp> = ({ bookKey, onRegisterRes
       },
       ...getOfferedQuickActions()
         .filter((button) => button.type !== 'share' || canShare)
+        .filter(
+          (button) =>
+            button.type !== 'askai' ||
+            settings.aiSettings?.enabled ||
+            annotationQuickAction === 'askai',
+        )
         .map((button) => ({
           value: button.type,
           label: _(button.label),

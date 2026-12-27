@@ -6,7 +6,7 @@ import { TTSHighlightGranularity } from '@/services/tts/types';
 import { TTSMediaMetadataMode } from '@/services/tts/types';
 import { TTSPlayerStyle } from '@/services/tts/types';
 import type { AnnotationLinkType } from '@/utils/deeplink';
-import { AnnotationToolbarItem, AnnotationToolType } from './annotator';
+import { AnnotationQuickAction, AnnotationToolbarItem } from './annotator';
 
 export type BookFormat =
   | 'EPUB'
@@ -574,7 +574,7 @@ export interface NoteExportConfig {
 
 export interface AnnotatorConfig {
   enableAnnotationQuickActions: boolean;
-  annotationQuickAction: AnnotationToolType | null;
+  annotationQuickAction: AnnotationQuickAction | null;
   // The Instant Draw button in the reader's header. Like the rest of
   // viewSettings it stays on this device, so a pen tablet can keep it while a
   // phone turns it off (#8675).
