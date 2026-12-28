@@ -1,6 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { cleanup, render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import { page } from 'vitest/browser';
+import { beginPencilSelection } from '@/app/reader/utils/pencilSelection';
 import { Composer } from '@/services/reedy/ui/Composer';
 import { AgentThread } from '@/services/reedy/ui/AgentThread';
 import { MessageCard } from '@/services/reedy/ui/MessageCard';
@@ -258,6 +259,70 @@ it('recovers a dismissed question and scope only for the matching selection unti
   }
 });
 
+const pencilText = (win: Window & typeof globalThis) =>
+  Array.from(win.CSS.highlights.get('readest-pencil-selection') ?? []).join('');
+
+it('shows the exact Pencil range inside the book iframe during a drag and while writing', async () => {
+  await page.viewport(900, 680);
+  const ua = vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('iPad');
+  const { container } = render(<iframe title='Pencil book' />);
+  const win = container.querySelector('iframe')!.contentWindow! as Window & typeof globalThis;
+  try {
+    const doc = win.document;
+    doc.body.innerHTML = '<p>Read <b>these</b> words</p>';
+    const word = doc.querySelector('b')!;
+    const box = word.getBoundingClientRect();
+    const pointer = (x: number) =>
+      new win.PointerEvent('pointermove', {
+        pointerId: 2,
+        pointerType: 'pen',
+        button: 0,
+        clientX: x,
+        clientY: box.top + box.height / 2,
+      });
+    const down = pointer(box.right - 1);
+    word.dispatchEvent(down);
+    const drag = beginPencilSelection(doc, down)!;
+    // A stylus move need not produce a native selection in Safari.
+    const native = vi
+      .spyOn(doc.getSelection()!, 'setBaseAndExtent')
+      .mockImplementationOnce(() => {});
+    drag.extend(pointer(box.left + 1));
+    native.mockRestore();
+    expect(pencilText(win)).toBe('these');
+    expect(doc.getSelection()?.toString()).toBe('these');
+    drag.extend(pointer(box.right - 1));
+    expect(pencilText(win)).toBe('');
+    drag.extend(pointer(box.left + 1));
+    const pencilRange = doc.getSelection()!.getRangeAt(0).cloneRange();
+    drag.dispose();
+    doc.getSelection()!.removeAllRanges();
+    expect(pencilText(win)).toBe('');
+    const { unmount } = render(
+      <QuoteEditor
+        pending={{
+          note: { ...selection, text: 'these' },
+          rect: box,
+          pencilPoint: { x: 60, y: 26 },
+          pencilRange,
+        }}
+        onClose={vi.fn()}
+        onSave={vi.fn()}
+      />,
+    );
+    const field = screen.getByRole('textbox');
+    expect(document.activeElement).toBe(field);
+    fireEvent.change(field, { target: { value: 'Why?' } });
+    expect(pencilText(win)).toBe('these');
+    expect(pencilText(window)).toBe('');
+    unmount();
+    expect(pencilText(win)).toBe('');
+    expect(doc.body.innerHTML).toBe('<p>Read <b>these</b> words</p>');
+  } finally {
+    ua.mockRestore();
+  }
+});
+
 it('lets Pencil drag across formatted answer text and ask in place without disturbing links', async () => {
   await page.viewport(820, 880);
   const ua = vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('iPad');
@@ -290,7 +355,9 @@ it('lets Pencil drag across formatted answer text and ask in place without distu
     expect(screen.queryByRole('dialog')).toBeNull();
     fireEvent.pointerDown(start, pt(a.left + 1));
     fireEvent.pointerMove(end, pt(b.right - 1));
+    expect(pencilText(window)).toBe('Reading together');
     fireEvent.pointerCancel(end, pt(b.right - 1));
+    expect(pencilText(window)).toBe('');
     expect(document.getSelection()?.isCollapsed).toBe(true);
     expect(screen.queryByRole('dialog')).toBeNull();
     fireEvent.pointerDown(start, pt(a.left + 1));
@@ -299,10 +366,13 @@ it('lets Pencil drag across formatted answer text and ask in place without distu
     fireEvent.pointerUp(end, pt(b.right - 1));
     const dialog = await screen.findByRole('dialog');
     expect(dialog.querySelector('blockquote')?.textContent).toBe('Reading together');
+    expect(pencilText(window)).toBe('Reading together');
+    expect(document.activeElement).toBe(screen.getByRole('textbox'));
     const rect = screen.getByRole('textbox').getBoundingClientRect();
     expect(rect.top).toBeLessThan(b.top + b.height / 2);
     expect(rect.bottom).toBeGreaterThan(b.top + b.height / 2);
     fireEvent.click(screen.getByRole('button', { name: 'Add to chat' }));
+    expect(pencilText(window)).toBe('');
     for (const name of ['Go to source', 'Remove quote']) {
       const box = screen.getByRole('button', { name }).getBoundingClientRect();
       expect(Math.min(box.width, box.height)).toBeGreaterThanOrEqual(44);

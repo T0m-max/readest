@@ -16,7 +16,7 @@ import { useTranslation } from '@/hooks/useTranslation';
 import { useAIChatStore } from '@/store/aiChatStore';
 import { handleComposerEnter } from './composerInput';
 import { isIPad } from '@/utils/ipad';
-import { beginPencilSelection } from '@/app/reader/utils/pencilSelection';
+import { beginPencilSelection, previewPencilRange } from '@/app/reader/utils/pencilSelection';
 import type { Point } from '@/utils/sel';
 import {
   captureAnnotation,
@@ -25,7 +25,13 @@ import {
 } from '@/services/ai/chatAnnotations';
 
 type Anchor = Pick<DOMRect, 'top' | 'bottom' | 'left' | 'right'>;
-export type PendingQuote = { note: ChatAnnotation; rect: Anchor; pencilPoint?: Point };
+export type PendingQuote = {
+  note: ChatAnnotation;
+  rect: Anchor;
+  pencilPoint?: Point;
+  // Only the open editor owns a live range. Drafts and messages keep plain data.
+  pencilRange?: Range;
+};
 const empty: ChatAnnotation[] = [];
 type Draft = { notes: ChatAnnotation[]; sendId?: string };
 const useDrafts = create<Record<string, Draft>>(() => ({}));
@@ -196,6 +202,7 @@ export function QuoteEditor({
   };
   const ref = useRef<HTMLFormElement>(null);
   const input = useRef<HTMLTextAreaElement>(null);
+  useLayoutEffect(() => previewPencilRange(pending.pencilRange), [pending.pencilRange]);
   const finish = (send: boolean) => {
     const comment = text.trim();
     if (send && (busy || !comment)) return;
@@ -280,7 +287,9 @@ export function QuoteEditor({
           finish(false);
         }}
       >
-        <blockquote className='border-base-content/30 text-base-content/70 max-h-24 shrink-0 overflow-auto border-s-2 ps-2 text-xs whitespace-pre-wrap select-text'>
+        <blockquote
+          className={`max-h-24 shrink-0 overflow-auto border-s-2 ps-2 whitespace-pre-wrap select-text ${pending.pencilRange ? 'border-primary bg-primary/15 text-base-content rounded-e-md py-1 pe-2 text-sm' : 'border-base-content/30 text-base-content/70 text-xs'}`}
+        >
           {pending.note.text}
         </blockquote>
         <textarea
@@ -488,9 +497,10 @@ export function MessageSelection() {
       );
       const rect = range.getBoundingClientRect?.() ?? root.getBoundingClientRect();
       if (pencilPoint) {
+        const pencilRange = range.cloneRange();
         sel?.removeAllRanges();
         setPick(null);
-        setEdit({ note, rect, pencilPoint });
+        setEdit({ note, rect, pencilPoint, pencilRange });
       } else setPick({ note, rect });
     };
     const onChange = () => {

@@ -27,6 +27,7 @@ import {
   type PendingQuote,
 } from '@/components/assistant/ChatAnnotations';
 import { captureAnnotation, matchesAnchor } from '@/services/ai/chatAnnotations';
+import { previewPencilRange } from '@/app/reader/utils/pencilSelection';
 import { isTauriAppPlatform } from '@/services/environment';
 import { LuMessageSquareQuote } from 'react-icons/lu';
 import { useNotebookStore } from '@/store/notebookStore';
@@ -499,6 +500,8 @@ const Annotator: React.FC<{ bookKey: string; contentInsets: Insets; gridInsets?:
     isTauriAppPlatform();
   const draft = useBookDraft(bookKey, agent);
   const [pendingQuote, setPendingQuote] = useState<PendingQuote | null>(null);
+  const toolbarRange = showAnnotPopup && selection?.pencilPoint ? selection.range : undefined;
+  React.useLayoutEffect(() => previewPencilRange(toolbarRange), [toolbarRange]);
   const showChat = () => {
     useSidebarStore.getState().setSideBarBookKey(bookKey);
     setNotebookActiveTab('ai');
@@ -521,6 +524,7 @@ const Annotator: React.FC<{ bookKey: string; contentInsets: Insets; gridInsets?:
       note: { ...note, text: selection.text },
       rect,
       pencilPoint: selection.pencilPoint,
+      pencilRange: selection.pencilPoint ? range.cloneRange() : undefined,
     });
     void suppressNativeSelectionHandles();
     setShowAnnotPopup(false);
@@ -3369,7 +3373,11 @@ const Annotator: React.FC<{ bookKey: string; contentInsets: Insets; gridInsets?:
   // toolbar: hide them while any of those is open, and let them come back with
   // the toolbar (or go with the dismiss).
   const overlaySurfaceOpen =
-    showDictionaryPopup || showDeepLPopup || showProofreadPopup || !!noteEditorTarget;
+    showDictionaryPopup ||
+    showDeepLPopup ||
+    showProofreadPopup ||
+    !!noteEditorTarget ||
+    !!pendingQuote;
 
   const noteEditorInSheet = !!noteEditorTarget?.inSheet;
   const noteEditorInPopup = !!noteEditorTarget && !noteEditorInSheet;
