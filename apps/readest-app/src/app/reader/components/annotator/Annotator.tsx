@@ -1004,9 +1004,15 @@ const Annotator: React.FC<{ bookKey: string; contentInsets: Insets; gridInsets?:
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [bookKey]);
 
+  // A preloaded page can be present at mount and still emit its load event.
+  // A second pointerdown handler would restart the same Pencil stroke as a
+  // finger hold after the first handler had already claimed it.
+  const selectionDocuments = useRef(new WeakSet<Document>());
   const onLoad = (event: Event) => {
     const detail = (event as CustomEvent).detail;
     const { doc, index } = detail;
+    if (!doc || selectionDocuments.current.has(doc)) return;
+    selectionDocuments.current.add(doc);
 
     const handleTouchmove = (ev: TouchEvent) => {
       // Available on iOS, on Android not fired

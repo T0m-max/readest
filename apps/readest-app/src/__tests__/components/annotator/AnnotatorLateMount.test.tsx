@@ -22,6 +22,7 @@ const h = vi.hoisted(() => ({
   contents: [] as { doc: Document; index: number }[],
   addAnnotation: vi.fn(),
   handleTouchStart: vi.fn(),
+  handlePointerDown: vi.fn(),
   handleMouseDown: vi.fn(),
   handleContextmenu: vi.fn(),
   getAnnotationText: null as null | ((range: Range) => Promise<string>),
@@ -160,7 +161,7 @@ vi.mock('@/app/reader/hooks/useTextSelector', () => ({
       handleTouchMove: vi.fn(),
       handleTouchEnd: vi.fn(),
       handleMouseDown: h.handleMouseDown,
-      handlePointerDown: vi.fn(),
+      handlePointerDown: h.handlePointerDown,
       handlePointerMove: vi.fn(),
       handleNativeTouchMove: vi.fn(),
       handlePointerCancel: vi.fn(),
@@ -242,6 +243,17 @@ describe('Annotator mounted after the first page', () => {
 
     expect(h.handleContextmenu).toHaveBeenCalledTimes(1);
     expect(h.handleMouseDown).toHaveBeenCalledTimes(1);
+  });
+
+  test('a late load of a preloaded page handles the Pencil press only once', () => {
+    const page = { doc: document.implementation.createHTMLDocument('shown'), index: 3 };
+    h.contents = [page];
+    renderAnnotator();
+    act(() => h.onLoad!(new CustomEvent('load', { detail: page })));
+    page.doc.dispatchEvent(new PointerEvent('pointerdown', { pointerType: 'pen' }));
+    page.doc.dispatchEvent(new Event('touchstart'));
+    expect(h.handlePointerDown).toHaveBeenCalledTimes(1);
+    expect(h.handleTouchStart).toHaveBeenCalledTimes(1);
   });
 
   test('draws the highlights on the pages loaded before it mounted', () => {
