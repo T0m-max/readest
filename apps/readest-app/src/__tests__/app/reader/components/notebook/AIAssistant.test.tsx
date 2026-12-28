@@ -220,6 +220,8 @@ it('sends from the quote popup once when it opens an unindexed chat with an earl
   fireEvent.click(screen.getByText('First quote'));
   const dialog = within(screen.getByRole('dialog'));
   const sendNow = dialog.getByRole<HTMLButtonElement>('button', { name: 'Send' });
+  expect(sendNow.textContent?.trim()).toBe('');
+  expect(sendNow.querySelector('svg')).not.toBeNull();
   expect(sendNow.disabled).toBe(true);
   fireEvent.change(dialog.getByRole('textbox'), { target: { value: ' 比较这两句 ' } });
   fireEvent.change(dialog.getByRole('combobox'), { target: { value: 'paragraph' } });

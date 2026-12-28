@@ -517,7 +517,11 @@ const Annotator: React.FC<{ bookKey: string; contentInsets: Insets; gridInsets?:
       chapter: getBookProgress(bookKey)?.sectionLabel || bookData.book?.title || '',
     });
     const rect = getRangeRectInWebview(range) ?? range.getBoundingClientRect();
-    setPendingQuote({ note: { ...note, text: selection.text }, rect });
+    setPendingQuote({
+      note: { ...note, text: selection.text },
+      rect,
+      pencilPoint: selection.pencilPoint,
+    });
     void suppressNativeSelectionHandles();
     setShowAnnotPopup(false);
   };
@@ -835,10 +839,6 @@ const Annotator: React.FC<{ bookKey: string; contentInsets: Insets; gridInsets?:
     setExternalDragPoint,
     getAnnotationText,
     handleDismissPopup,
-    // A deliberate Pencil drag can finish before the finger long-press threshold.
-    () => {
-      pointerDownTimeRef.current = 0;
-    },
   );
 
   const handleDismissPopupAndSelection = () => {
@@ -1614,6 +1614,8 @@ const Annotator: React.FC<{ bookKey: string; contentInsets: Insets; gridInsets?:
     // touchend (a deliberate lift) and is left as-is.
     if (
       !appService?.isAndroidApp &&
+      // A deliberate Pencil drag can finish before the finger long-press threshold.
+      !selection?.pencilPoint &&
       !isLongPressHold(pointerDownTimeRef.current, Date.now(), quickActionMinHoldMs)
     ) {
       return;

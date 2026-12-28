@@ -177,7 +177,9 @@ describe('Apple Pencil in the book iframe', () => {
     api.handleTouchEnd();
     await flush();
     expect(setSelection).toHaveBeenCalledTimes(1);
-    expect(setSelection).toHaveBeenCalledWith(expect.objectContaining({ text: '是行之始' }));
+    expect(setSelection).toHaveBeenCalledWith(
+      expect.objectContaining({ text: '是行之始', pencilPoint: { x: to, y: 10 } }),
+    );
   });
   test('claims only stylus moves on text and releases the swipe handler on lift', async () => {
     const { result, setSelection } = setup();

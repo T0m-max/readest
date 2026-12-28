@@ -96,7 +96,6 @@ export const useTextSelector = (
   setExternalDragPoint: React.Dispatch<React.SetStateAction<Point | null>>,
   getAnnotationText: (range: Range) => Promise<string>,
   handleDismissPopup: () => void,
-  onPencilSelection?: () => void,
 ) => {
   const { appService } = useEnv();
   const { getView, getViewSettings, getProgress } = useReaderStore();
@@ -381,7 +380,7 @@ export const useTextSelector = (
       releaseProgrammaticSelection();
       const sel = anchor.doc.getSelection();
       if (!sel || !isValidSelection(sel)) return null;
-      await makeSelection(sel, anchor.index, false, true);
+      await makeSelection(sel, anchor.index, { handlesSuppressed: true });
       return rangeBounds(anchor.doc, anchor.index, sel.getRangeAt(0));
     };
 
@@ -455,7 +454,7 @@ export const useTextSelector = (
     }
     sel.addRange(range);
     releaseProgrammaticSelection();
-    await makeSelection(sel, index, false, true);
+    await makeSelection(sel, index, { handlesSuppressed: true });
   };
 
   // A lookup popup opening over a live selection can never stack above the
@@ -502,7 +501,7 @@ export const useTextSelector = (
     sel.addRange(range);
     releaseProgrammaticSelection();
     if (publishIndex !== undefined) {
-      await makeSelection(sel, publishIndex, false, true);
+      await makeSelection(sel, publishIndex, { handlesSuppressed: true });
     } else {
       setSelection((prev) => (prev ? { ...prev, handlesSuppressed: true } : prev));
     }
@@ -572,10 +571,19 @@ export const useTextSelector = (
   const makeSelection = async (
     sel: Selection,
     index: number,
-    rebuildRange = false,
-    handlesSuppressed = false,
-    trimPoint?: { node: Node; offset: number } | null,
-    wordGesture = false,
+    {
+      rebuildRange = false,
+      handlesSuppressed = false,
+      trimPoint,
+      wordGesture = false,
+      pencilPoint,
+    }: {
+      rebuildRange?: boolean;
+      handlesSuppressed?: boolean;
+      trimPoint?: { node: Node; offset: number } | null;
+      wordGesture?: boolean;
+      pencilPoint?: Point;
+    } = {},
   ) => {
     const publication = ++selectionPublicationId.current;
     isTextSelected.current = true;
@@ -652,6 +660,7 @@ export const useTextSelector = (
       range,
       index,
       handlesSuppressed: handlesSuppressed || desktopTouch,
+      ...(pencilPoint && { pencilPoint }),
       ...(navigated && { quickActionHandled: true }),
     });
   };
@@ -1229,7 +1238,7 @@ export const useTextSelector = (
     }
     sel.addRange(finalRange);
     releaseProgrammaticSelection();
-    await makeSelection(sel, index, false, true);
+    await makeSelection(sel, index, { handlesSuppressed: true });
   };
 
   // Replace the live DOM selection from the custom selection handles. Guarded
@@ -1244,7 +1253,7 @@ export const useTextSelector = (
     sel.addRange(range);
     if (commit) {
       releaseProgrammaticSelection();
-      await makeSelection(sel, index, false, true);
+      await makeSelection(sel, index, { handlesSuppressed: true });
     }
   };
 
@@ -1269,7 +1278,7 @@ export const useTextSelector = (
     // No isUpToPopup latch here: a double-tap is two taps both consumed by the
     // double-click detection, so no trailing single-click follows that would
     // dismiss the popup — the next deliberate tap should dismiss it normally.
-    await makeSelection(sel, index, false);
+    await makeSelection(sel, index);
   };
 
   const handlePointerUp = async (doc: Document, index: number, ev?: PointerEvent) => {
@@ -1370,13 +1379,16 @@ export const useTextSelector = (
       // iOS no longer needs a special path: the native plugin
       // (ContextMenuSuppressor) suppresses the system selection menu, so
       // iOS selections go through the same path as desktop.
-      if (selectedWithPencil) {
+      if (selectedWithPencil && ev) {
         isUpToPopup.current = true;
-        onPencilSelection?.();
-        await makeSelection(sel, index);
+        await makeSelection(sel, index, { pencilPoint: windowPointOf(doc, ev) });
       } else if (isPointerInside || changedMouseSelection) {
         isUpToPopup.current = true;
-        makeSelection(sel, index, true, false, trimPoint, !!trimPoint || isTouchWordSelection(sel));
+        makeSelection(sel, index, {
+          rebuildRange: true,
+          trimPoint,
+          wordGesture: !!trimPoint || isTouchWordSelection(sel),
+        });
       } else if (appService?.isAndroidApp) {
         isUpToPopup.current = false;
       }
@@ -1402,7 +1414,7 @@ export const useTextSelector = (
         isTouchWordSelection(sel) &&
         widenToChineseWord(sel.getRangeAt(0), bookLang)
       ) {
-        await makeSelection(sel, index, false, false, null, true);
+        await makeSelection(sel, index, { wordGesture: true });
       }
       await sanitizeAndroidHyphenSelection(doc, index);
       await suppressNativeHandlesForPages();
@@ -1444,7 +1456,7 @@ export const useTextSelector = (
         // section (#873-related Android regression).
         selectionPosition.current = view?.renderer?.containerPosition ?? null;
       }
-      makeSelection(sel, index, false, handlesSuppressed, null, wordGesture);
+      makeSelection(sel, index, { handlesSuppressed, wordGesture });
     } else {
       // Selection cleared (e.g. clicking outside the selection).
       // Dismiss immediately on all platforms; invalidate pending text extraction.

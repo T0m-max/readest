@@ -16,6 +16,7 @@ import { useTranslation } from '@/hooks/useTranslation';
 import { useAIChatStore } from '@/store/aiChatStore';
 import { handleComposerEnter } from './composerInput';
 import { isIPad } from '@/utils/ipad';
+import type { Point } from '@/utils/sel';
 import {
   captureAnnotation,
   resolveQuote,
@@ -23,7 +24,7 @@ import {
 } from '@/services/ai/chatAnnotations';
 
 type Anchor = Pick<DOMRect, 'top' | 'bottom' | 'left' | 'right'>;
-export type PendingQuote = { note: ChatAnnotation; rect: Anchor };
+export type PendingQuote = { note: ChatAnnotation; rect: Anchor; pencilPoint?: Point };
 const empty: ChatAnnotation[] = [];
 type Draft = { notes: ChatAnnotation[]; send?: boolean };
 const useDrafts = create<Record<string, Draft>>(() => ({}));
@@ -177,20 +178,25 @@ export function QuoteEditor({
       const { rect } = pending;
       const vp = window.visualViewport;
       const top = vp?.offsetTop ?? 0;
+      const left = vp?.offsetLeft ?? 0;
       const h = vp?.height ?? window.innerHeight;
       const width = vp?.width ?? window.innerWidth;
       el.style.maxHeight = Math.max(80, h - 24) + 'px';
-      const y = rect.top - el.offsetHeight - 10;
-      el.style.top =
-        Math.max(
-          top + 10,
-          Math.min(top + h - el.offsetHeight - 10, y >= top + 10 ? y : rect.bottom + 10),
-        ) + 'px';
-      el.style.left =
-        Math.max(
-          10,
-          Math.min(width - el.offsetWidth - 10, (rect.left + rect.right - el.offsetWidth) / 2),
-        ) + 'px';
+      const tip = tablet && pending.pencilPoint;
+      el.style.maxWidth = tip ? Math.max(0, width - 20) + 'px' : '';
+      const above = rect.top - el.offsetHeight - 10;
+      let x = (rect.left + rect.right - el.offsetWidth) / 2;
+      let y = above >= top + 10 ? above : rect.bottom + 10;
+      if (tip && input.current) {
+        // The quote can wrap to several lines. Place the tip inside the
+        // actual field with space to keep writing to the right and below.
+        const field = input.current.getBoundingClientRect();
+        const form = el.getBoundingClientRect();
+        x = tip.x - (field.left - form.left) - 24;
+        y = tip.y - (field.top - form.top) - 24;
+      }
+      el.style.left = Math.max(left + 10, Math.min(left + width - el.offsetWidth - 10, x)) + 'px';
+      el.style.top = Math.max(top + 10, Math.min(top + h - el.offsetHeight - 10, y)) + 'px';
     };
     place();
     input.current?.focus({ preventScroll: true });
@@ -272,12 +278,12 @@ export function QuoteEditor({
           </button>
           <button
             type='button'
-            className='btn btn-contrast btn-sm shrink-0 gap-1 rounded-full px-3'
+            className='btn btn-circle btn-contrast btn-sm shrink-0'
+            aria-label={_('Send')}
             disabled={busy || !text.trim()}
             onClick={() => finish(true)}
           >
-            <ArrowUp size={16} aria-hidden />
-            {_('Send')}
+            <ArrowUp size={18} aria-hidden />
           </button>
         </div>
       </form>

@@ -185,6 +185,47 @@ it('inserts a newline at the selection and sends only on a fresh Enter outside I
   expect(onAbort).toHaveBeenCalledTimes(1);
 });
 
+it('places the iPad writing field under the Pencil tip and clamps the dialog after resize', async () => {
+  await page.viewport(1024, 768);
+  const ua = vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('iPad');
+  try {
+    const note: ChatAnnotation = {
+      id: 'point',
+      source: { kind: 'book', bookHash: 'book', section: 0, chapter: 'Chapter', cfi: 'location' },
+      text: '知是行之始，行是知之成。'.repeat(20),
+      before: '',
+      after: '',
+      scope: 'smart',
+      comment: '',
+    };
+    const pencilPoint = { x: 480, y: 420 };
+    const pending = { note, rect: new DOMRect(80, 360, 400, 70), pencilPoint };
+    const { rerender } = render(
+      <QuoteEditor pending={pending} onClose={vi.fn()} onSave={vi.fn()} />,
+    );
+    const input = screen.getByRole('textbox');
+    const dialog = screen.getByRole('dialog');
+    const field = input.getBoundingClientRect();
+    expect(document.activeElement).toBe(input);
+    expect(pencilPoint.x - field.left).toBeGreaterThan(0);
+    expect(pencilPoint.x - field.left).toBeLessThan(60);
+    expect(pencilPoint.y - field.top).toBeGreaterThan(0);
+    expect(pencilPoint.y - field.top).toBeLessThan(60);
+    await page.viewport(510, 460);
+    await waitFor(() => {
+      expect(dialog.getBoundingClientRect().right).toBeLessThanOrEqual(500);
+      expect(dialog.getBoundingClientRect().bottom).toBeLessThanOrEqual(450);
+    });
+    expect(screen.getByRole('textbox')).toBe(input);
+    rerender(
+      <QuoteEditor pending={{ note, rect: pending.rect }} onClose={vi.fn()} onSave={vi.fn()} />,
+    );
+    expect(dialog.getBoundingClientRect().bottom).toBeLessThanOrEqual(pending.rect.top);
+  } finally {
+    ua.mockRestore();
+  }
+});
+
 it('retains an iframe selection across focus changes and reads the verified chapter after reflow', async () => {
   const { container } = render(<iframe title='reader' />);
   const doc = container.querySelector('iframe')!.contentDocument!;

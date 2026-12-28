@@ -42,6 +42,8 @@ export interface SelectionSegment {
 
 export interface TextSelection {
   key: string;
+  // Where the Pencil left the page, in the reader window's CSS pixels.
+  pencilPoint?: Point;
   text: string;
   page: number;
   range: Range;
