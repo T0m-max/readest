@@ -6,7 +6,7 @@ import type { BookDoc } from '@/libs/document';
 import type { AISettings } from '@/services/ai/types';
 import { AgentRuntime } from '../runtime/AgentRuntime';
 import { useChatDraft } from '@/components/assistant/ChatAnnotations';
-import { annotationTurn } from '@/services/ai/chatAnnotations';
+import { annotationTurn, type ChatAnnotation } from '@/services/ai/chatAnnotations';
 import { annotationReader } from '@/services/ai/annotationSource';
 import { useReaderStore } from '@/store/readerStore';
 import { BookIndexer } from '../retrieval/BookIndexer';
@@ -328,9 +328,10 @@ export function ReedyAssistant({
   }, [reedy, bookDoc, bookHash, models.embedding]);
 
   const handleSend = useCallback(
-    (text: string, webSearch = false) => {
+    (text: string, webSearch = false, quote?: ChatAnnotation) => {
       if (!runtime) return;
-      const previous = draft.notes.length
+      const notes = quote ? [quote] : draft.notes;
+      const previous = notes.length
         ? messages.flatMap((m) =>
             m.role === 'user'
               ? [{ id: m.id, role: String(m.role), text: m.text }]
@@ -341,10 +342,10 @@ export function ReedyAssistant({
                 ),
           )
         : [];
-      const annotatedTurn = draft.notes.length
+      const annotatedTurn = notes.length
         ? annotationTurn(
             text,
-            draft.notes,
+            notes,
             aiSettings.spoilerProtection,
             annotationReader(
               { doc: bookDoc, view: useReaderStore.getState().getView(draft.bookKey), bookHash },
@@ -357,7 +358,7 @@ export function ReedyAssistant({
         bookHash,
         userMessage: text,
         webSearch,
-        ...(annotatedTurn && { annotatedTurn, annotations: draft.notes }),
+        ...(annotatedTurn && { annotatedTurn, annotations: notes }),
         history: messages
           .slice(-10)
           .map((m) => ({
@@ -370,7 +371,7 @@ export function ReedyAssistant({
           .filter((m) => m.content),
         toolAllowlist: activeSkill?.toolAllowlist ?? null,
       });
-      draft.clear();
+      if (!quote) draft.clear();
     },
     [runtime, send, bookHash, activeSkill, draft, aiSettings.spoilerProtection, bookDoc, messages],
   );

@@ -279,13 +279,14 @@ const Composer: FC<ComposerProps> = ({ onClear, onResetIndex }) => {
   const isEmpty = !text.trim() && !draft.notes.some((n) => n.comment);
   const isRunning = useAssistantState((s) => s.thread.isRunning);
   const loading = useAssistantState((s) => s.thread.isLoading || s.thread.isDisabled);
-  const sendWithContext = () => {
-    if (isEmpty || isRunning) return;
+  const sendWithContext = (quote?: ChatAnnotation) => {
+    if ((!quote && isEmpty) || isRunning) return;
     runtime.append({
       role: 'user',
-      content: [{ type: 'text', text: text.trim() }],
-      metadata: { custom: { annotations: draft.notes, webSearch } },
+      content: [{ type: 'text', text: quote ? '' : text.trim() }],
+      metadata: { custom: { annotations: quote ? [quote] : draft.notes, webSearch } },
     });
+    if (quote) return;
     runtime.composer.setText('');
     setExpanded(false);
     draft.clear();
@@ -417,7 +418,7 @@ const Composer: FC<ComposerProps> = ({ onClear, onResetIndex }) => {
             <div
               className={cn(
                 'bg-base-content text-base-100 relative shrink-0 rounded-full',
-                tablet ? 'size-10 max-w-[20%]' : 'mb-0.5 size-7',
+                tablet ? 'size-11 max-w-[20%]' : 'mb-0.5 size-7',
               )}
             >
               {draft.notes.length > 0 && !isRunning && !isEmpty ? (

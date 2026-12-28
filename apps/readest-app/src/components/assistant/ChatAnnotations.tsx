@@ -16,6 +16,7 @@ import { useTranslation } from '@/hooks/useTranslation';
 import { useAIChatStore } from '@/store/aiChatStore';
 import { handleComposerEnter } from './composerInput';
 import { isIPad } from '@/utils/ipad';
+import { beginPencilSelection, previewPencilRange } from '@/app/reader/utils/pencilSelection';
 import type { Point } from '@/utils/sel';
 import {
   captureAnnotation,
@@ -24,9 +25,15 @@ import {
 } from '@/services/ai/chatAnnotations';
 
 type Anchor = Pick<DOMRect, 'top' | 'bottom' | 'left' | 'right'>;
-export type PendingQuote = { note: ChatAnnotation; rect: Anchor; pencilPoint?: Point };
+export type PendingQuote = {
+  note: ChatAnnotation;
+  rect: Anchor;
+  pencilPoint?: Point;
+  // Only the open editor owns a live range. Drafts and messages keep plain data.
+  pencilRange?: Range;
+};
 const empty: ChatAnnotation[] = [];
-type Draft = { notes: ChatAnnotation[]; send?: boolean };
+type Draft = { notes: ChatAnnotation[]; sendId?: string };
 const useDrafts = create<Record<string, Draft>>(() => ({}));
 const useBusy = create<Record<string, boolean>>(() => ({}));
 const Scope = createContext({
@@ -49,21 +56,22 @@ function useNotes(address: string) {
   const draft = useDrafts((s) => s[address]);
   const notes = draft?.notes ?? empty;
   const busy = useBusy((s) => !!s[address]);
-  const update = (next: ChatAnnotation[], send = false) =>
-    useDrafts.setState({ [address]: { notes: next, send } });
+  const update = (next: ChatAnnotation[], sendId?: string) =>
+    useDrafts.setState({ [address]: { notes: next, sendId } });
   const save = (note: ChatAnnotation, send = false) => {
     const current = useDrafts.getState()[address]?.notes ?? empty;
     update(
       current.some((n) => n.id === note.id)
         ? current.map((n) => (n.id === note.id ? note : n))
         : [...current, note],
-      send && !useBusy.getState()[address],
+      send && !useBusy.getState()[address] ? note.id : undefined,
     );
   };
   return {
+    address,
     notes,
     busy,
-    sending: !!draft?.send,
+    sending: !!draft?.sendId,
     save,
     remove: (id: string) => update(notes.filter((n) => n.id !== id)),
     clear: () => update([]),
@@ -76,7 +84,7 @@ export function useBookDraft(bookKey: string, agent: boolean) {
   useEffect(
     () => () => {
       const pending = useDrafts.getState()[address];
-      if (pending?.send) useDrafts.setState({ [address]: { notes: pending.notes } });
+      if (pending?.sendId) useDrafts.setState({ [address]: { notes: pending.notes } });
     },
     [address],
   );
@@ -92,7 +100,7 @@ export function useChatDraft() {
 // thread is ready, even if sending switches the empty thread to its message view.
 export function useQuoteSubmit(
   { address, notes, sending }: ReturnType<typeof useChatDraft>,
-  submit: () => void,
+  submit: (quote: ChatAnnotation) => void,
   running: boolean,
   loading = false,
 ) {
@@ -104,9 +112,11 @@ export function useQuoteSubmit(
   useEffect(() => {
     if (!sending || loading) return;
     const current = useDrafts.getState()[address];
-    if (!current?.send || current.notes !== notes) return;
-    useDrafts.setState({ [address]: { notes } });
-    if (!running) submit();
+    if (!current?.sendId || current.notes !== notes) return;
+    // The popup arrow sends just this note. Only the composer submits the whole draft.
+    const quote = !running && notes.find((n) => n.id === current.sendId);
+    useDrafts.setState({ [address]: { notes: quote ? notes.filter((n) => n !== quote) : notes } });
+    if (quote) submit(quote);
   }, [address, notes, sending, loading, running, submit]);
 }
 
@@ -148,27 +158,55 @@ export function ChatScope({
   );
 }
 
-// Measure after layout and again when a phone keyboard changes the visible viewport.
+// A new selection gets a fresh ID, even when the reader returns to the same
+// passage. Keep interrupted edits in memory, outside the sendable draft.
+const interrupted = new Map<string, Pick<ChatAnnotation, 'comment' | 'scope'>>();
+function editKey(address: string, note: ChatAnnotation) {
+  const { source, text, before, after } = note;
+  const position =
+    source.kind === 'book' && source.cfi
+      ? [source.bookHash, source.section, source.cfi]
+      : [source, before, after];
+  return JSON.stringify([address, position, text]);
+}
+
 export function QuoteEditor({
   pending,
+  address,
   onClose,
   onSave,
   busy = false,
 }: {
   pending: PendingQuote;
+  address?: string;
   onClose: () => void;
   onSave: (note: ChatAnnotation, send?: boolean) => void;
   busy?: boolean;
 }) {
   const _ = useTranslation();
-  const [text, setText] = useState(pending.note.comment);
   const tablet = isIPad();
-  const [scope, setScope] = useState(pending.note.scope);
+  const chat = useContext(Scope);
+  const key = tablet ? editKey(address ?? chat.address, pending.note) : '';
+  const initial = interrupted.get(key) ?? pending.note;
+  const [text, setText] = useState(initial.comment);
+  const [scope, setScope] = useState(initial.scope);
+  const dismiss = () => {
+    if (key) {
+      interrupted.delete(key);
+      if (text !== pending.note.comment || scope !== pending.note.scope) {
+        interrupted.set(key, { comment: text, scope });
+        if (interrupted.size > 32) interrupted.delete(interrupted.keys().next().value!);
+      }
+    }
+    onClose();
+  };
   const ref = useRef<HTMLFormElement>(null);
   const input = useRef<HTMLTextAreaElement>(null);
+  useLayoutEffect(() => previewPencilRange(pending.pencilRange), [pending.pencilRange]);
   const finish = (send: boolean) => {
     const comment = text.trim();
     if (send && (busy || !comment)) return;
+    interrupted.delete(key);
     onSave({ ...pending.note, scope, comment }, send);
     onClose();
   };
@@ -177,20 +215,33 @@ export function QuoteEditor({
     const place = () => {
       const { rect } = pending;
       const vp = window.visualViewport;
-      const top = vp?.offsetTop ?? 0;
-      const left = vp?.offsetLeft ?? 0;
-      const h = vp?.height ?? window.innerHeight;
-      const width = vp?.width ?? window.innerWidth;
+      const insets = getComputedStyle(el.parentElement!);
+      const insetTop = parseFloat(insets.paddingTop) || 0;
+      const insetLeft = parseFloat(insets.paddingLeft) || 0;
+      const top = (vp?.offsetTop ?? 0) + insetTop;
+      const left = (vp?.offsetLeft ?? 0) + insetLeft;
+      const h =
+        (vp?.height ?? window.innerHeight) - insetTop - (parseFloat(insets.paddingBottom) || 0);
+      const width =
+        (vp?.width ?? window.innerWidth) - insetLeft - (parseFloat(insets.paddingRight) || 0);
       el.style.maxHeight = Math.max(80, h - 24) + 'px';
       const tip = tablet && pending.pencilPoint;
-      el.style.maxWidth = tip ? Math.max(0, width - 20) + 'px' : '';
+      el.style.maxWidth = tablet ? Math.max(0, width - 20) + 'px' : '';
+      const area = input.current!;
+      delete area.dataset['edge'];
+      if (tip) {
+        // Keep the first stroke on the textarea, including the padding nearest
+        // the screen edge. Measure after the excerpt wraps at the current width.
+        const aboveField = area.offsetTop;
+        const belowField = el.offsetHeight - aboveField - area.offsetHeight;
+        if (tip.y - top < aboveField + 34) area.dataset['edge'] = 'top';
+        else if (top + h - tip.y < belowField + 34) area.dataset['edge'] = 'bottom';
+      }
       const above = rect.top - el.offsetHeight - 10;
       let x = (rect.left + rect.right - el.offsetWidth) / 2;
       let y = above >= top + 10 ? above : rect.bottom + 10;
-      if (tip && input.current) {
-        // The quote can wrap to several lines. Place the tip inside the
-        // actual field with space to keep writing to the right and below.
-        const field = input.current.getBoundingClientRect();
+      if (tip) {
+        const field = area.getBoundingClientRect();
         const form = el.getBoundingClientRect();
         x = tip.x - (field.left - form.left) - 24;
         y = tip.y - (field.top - form.top) - 24;
@@ -211,15 +262,18 @@ export function QuoteEditor({
   }, [pending, tablet]);
   return createPortal(
     <div
-      className='pointer-events-auto fixed inset-0 z-[10000]'
+      className='pointer-events-auto fixed inset-0 z-[10000] pt-[env(safe-area-inset-top)] pr-[env(safe-area-inset-right)] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)]'
       onPointerDown={(e) => {
         e.stopPropagation();
-        if (e.target === e.currentTarget) onClose();
+        if (!tablet && e.target === e.currentTarget) onClose();
       }}
-      onClick={(e) => e.stopPropagation()}
+      onClick={(e) => {
+        e.stopPropagation();
+        if (tablet && e.target === e.currentTarget) dismiss();
+      }}
       onKeyDown={(e) => {
         e.stopPropagation();
-        if (e.key === 'Escape' && !e.nativeEvent.isComposing) onClose();
+        if (e.key === 'Escape' && !e.nativeEvent.isComposing) dismiss();
       }}
     >
       <form
@@ -233,12 +287,14 @@ export function QuoteEditor({
           finish(false);
         }}
       >
-        <blockquote className='border-base-content/30 text-base-content/70 max-h-24 shrink-0 overflow-auto border-s-2 ps-2 text-xs whitespace-pre-wrap select-text'>
+        <blockquote
+          className={`max-h-24 shrink-0 overflow-auto border-s-2 ps-2 whitespace-pre-wrap select-text ${pending.pencilRange ? 'border-primary bg-primary/15 text-base-content rounded-e-md py-1 pe-2 text-sm' : 'border-base-content/30 text-base-content/70 text-xs'}`}
+        >
           {pending.note.text}
         </blockquote>
         <textarea
           ref={input}
-          className={`placeholder:text-base-content/45 resize-none bg-transparent outline-none ${tablet ? 'min-h-28 select-text text-[16px] leading-6' : 'min-h-14 text-sm'}`}
+          className={`placeholder:text-base-content/45 resize-none bg-transparent outline-none ${tablet ? '-mx-3 min-h-28 px-3 text-[16px] leading-6 select-text data-[edge=top]:order-first data-[edge=top]:-mt-3 data-[edge=top]:pt-3 data-[edge=bottom]:order-last data-[edge=bottom]:-mb-3 data-[edge=bottom]:pb-3' : 'min-h-14 text-sm'}`}
           rows={3}
           placeholder={_('Ask about this selection…')}
           aria-label={_('Ask about this selection…')}
@@ -251,7 +307,7 @@ export function QuoteEditor({
         >
           <select
             aria-label={_('Quote context')}
-            className='select select-xs eink-bordered me-auto min-w-0 max-w-[65%] shrink text-xs'
+            className={`select select-xs eink-bordered me-auto min-w-0 max-w-[65%] shrink text-xs ${tablet ? 'min-h-11' : ''}`}
             value={scope}
             onChange={(e) => setScope(e.target.value as ChatAnnotation['scope'])}
           >
@@ -263,7 +319,10 @@ export function QuoteEditor({
           <button
             className='btn btn-circle btn-ghost btn-sm eink-bordered'
             type='button'
-            onClick={onClose}
+            onClick={() => {
+              interrupted.delete(key);
+              onClose();
+            }}
             aria-label={_('Cancel')}
           >
             <X size={15} />
@@ -410,7 +469,8 @@ export function MessageSelection() {
   const [edit, setEdit] = useState<PendingQuote | null>(null);
   useEffect(() => {
     if (!address || edit) return;
-    const onChange = () => {
+    let drag: ReturnType<typeof beginPencilSelection> = null;
+    const capture = (pencilPoint?: Point) => {
       const sel = document.getSelection();
       const range = sel?.rangeCount && !sel.isCollapsed ? sel.getRangeAt(0) : null;
       const start = range?.startContainer;
@@ -435,12 +495,53 @@ export function MessageSelection() {
         },
         root,
       );
-      setPick({ note, rect: range.getBoundingClientRect?.() ?? root.getBoundingClientRect() });
+      const rect = range.getBoundingClientRect?.() ?? root.getBoundingClientRect();
+      if (pencilPoint) {
+        const pencilRange = range.cloneRange();
+        sel?.removeAllRanges();
+        setPick(null);
+        setEdit({ note, rect, pencilPoint, pencilRange });
+      } else setPick({ note, rect });
+    };
+    const onChange = () => {
+      if (!drag) capture();
+    };
+    const down = (event: PointerEvent) => {
+      if (event.pointerType !== 'pen' || drag || !(event.target instanceof Element)) return;
+      const root = event.target.closest<HTMLElement>('[data-quote-id]');
+      if (root?.dataset['quoteScope'] !== address) return;
+      drag = beginPencilSelection(document, event, root);
+      if (drag) setPick(null);
+    };
+    const move = (event: PointerEvent) => {
+      if (drag?.pointerId === event.pointerId) drag.extend(event);
+    };
+    const end = (event: PointerEvent) => {
+      if (!drag || drag.pointerId !== event.pointerId) return;
+      const cancelled = event.type === 'pointercancel';
+      if (!cancelled) drag.extend(event);
+      drag.dispose();
+      if (drag.moved) {
+        if (cancelled) document.getSelection()?.removeAllRanges();
+        else capture({ x: event.clientX, y: event.clientY });
+      }
+      drag = null;
     };
     const hide = () => setPick(null);
+    if (isIPad()) {
+      document.addEventListener('pointerdown', down);
+      document.addEventListener('pointermove', move);
+      document.addEventListener('pointerup', end);
+      document.addEventListener('pointercancel', end);
+    }
     document.addEventListener('selectionchange', onChange);
     document.addEventListener('scroll', hide, true);
     return () => {
+      drag?.dispose();
+      document.removeEventListener('pointerdown', down);
+      document.removeEventListener('pointermove', move);
+      document.removeEventListener('pointerup', end);
+      document.removeEventListener('pointercancel', end);
       document.removeEventListener('selectionchange', onChange);
       document.removeEventListener('scroll', hide, true);
     };
@@ -452,10 +553,10 @@ export function MessageSelection() {
   return createPortal(
     <button
       type='button'
-      className='btn btn-sm bg-base-100 text-base-content eink-bordered fixed z-[9999] gap-1 rounded-full shadow-md'
+      className={`btn btn-sm bg-base-100 text-base-content eink-bordered fixed z-[9999] gap-1 rounded-full shadow-md ${isIPad() ? 'min-h-11' : ''}`}
       style={{
         left: Math.max(8, Math.min(innerWidth - 155, rect.left)),
-        top: rect.top > 48 ? rect.top - 42 : rect.bottom + 6,
+        top: rect.top > 58 ? rect.top - (isIPad() ? 50 : 42) : rect.bottom + 6,
       }}
       onPointerDown={(e) => e.preventDefault()}
       onClick={() => {
@@ -521,7 +622,7 @@ export function QuoteCards({ sent }: { sent?: ChatAnnotation[] }) {
         {items.map((n, i) => (
           <div
             key={n.id}
-            className='border-base-content/15 bg-base-100 eink-bordered flex w-48 max-w-full shrink-0 items-start rounded-xl border p-1.5 text-xs'
+            className={`border-base-content/15 bg-base-100 eink-bordered flex max-w-full shrink-0 rounded-xl border p-1.5 text-xs ${isIPad() ? 'w-60 items-center [&>button]:min-h-11 [&>button]:min-w-11' : 'w-48 items-start'}`}
           >
             <button
               type='button'

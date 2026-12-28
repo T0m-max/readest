@@ -9,6 +9,8 @@ import {
 } from '@/components/assistant/ChatAnnotations';
 import { handleComposerEnter, useQuoteFocus } from '@/components/assistant/composerInput';
 import { WebSearchButton } from '@/components/assistant/WebSearchButton';
+import type { ChatAnnotation } from '@/services/ai/chatAnnotations';
+import { isIPad } from '@/utils/ipad';
 import { Send, Square, WandSparkles } from 'lucide-react';
 
 /**
@@ -43,7 +45,7 @@ export function Composer({
   allowWebSearch = true,
 }: {
   isRunning: boolean;
-  onSend: (text: string, webSearch?: boolean) => void;
+  onSend: (text: string, webSearch?: boolean, quote?: ChatAnnotation) => void;
   allowWebSearch?: boolean;
   onAbort: () => void;
   disabled?: boolean;
@@ -65,7 +67,7 @@ export function Composer({
     else onSend(trimmed);
     setText('');
   }, [text, onSend, hasComment, search, canSearch]);
-  useQuoteSubmit(draft, send, isRunning, disabled);
+  useQuoteSubmit(draft, (quote) => onSend('', canSearch && search, quote), isRunning, disabled);
 
   const handleKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>): void => {
     if (e.key === 'Escape' && isRunning) {
@@ -107,7 +109,9 @@ export function Composer({
         </div>
       )}
 
-      <div className='border-base-content/10 bg-base-200/40 eink-bordered flex items-end gap-1 rounded-md border px-2 py-1.5'>
+      <div
+        className={`border-base-content/10 bg-base-200/40 eink-bordered flex items-end gap-1 rounded-md border px-2 py-1.5 ${isIPad() ? '[&>button]:size-11' : ''}`}
+      >
         {canSearch && (
           <WebSearchButton
             active={search}
