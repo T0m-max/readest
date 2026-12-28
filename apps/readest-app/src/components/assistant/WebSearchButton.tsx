@@ -8,7 +8,7 @@ export function WebSearchButton({ active, onToggle }: { active: boolean; onToggl
       type='button'
       aria-pressed={active}
       aria-label={_('Search the web')}
-      title={_('Search the web for this question')}
+      title={_('Search the web for this conversation')}
       className='text-base-content/65 hover:bg-base-300 aria-pressed:bg-primary/15 aria-pressed:text-primary flex size-7 shrink-0 items-center justify-center rounded-full transition-colors'
       onClick={onToggle}
     >

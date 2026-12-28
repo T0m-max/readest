@@ -33,6 +33,7 @@ beforeEach(() => {
     activeConversationId: null,
     implicitConversationId: null,
     activeConversationBookHash: null,
+    searchDraftBookHash: null,
     conversations: [],
     messages: [],
     isLoadingHistory: false,
@@ -41,6 +42,44 @@ beforeEach(() => {
 });
 
 describe('aiChatStore', () => {
+  test('keeps search on for all turns in the first notebook chat and restores it only for that chat', async () => {
+    const rows = new Map<string, AIConversation>();
+    mockSaveConversation.mockImplementation(async (row) => {
+      rows.set(row.id, { ...row });
+    });
+    mockGetConversations.mockImplementation(async (book) =>
+      [...rows.values()].filter((c) => c.bookHash === book),
+    );
+    mockGetMessages.mockResolvedValue([]);
+    const store = useAIChatStore.getState();
+    await store.setWebSearch('book1', true);
+    expect(useAIChatStore.getState().searchDraftBookHash).toBe('book1');
+    const first = await store.startNotebookChat('book1', 'First');
+    for (const content of ['one', 'two', 'three']) {
+      await store.addMessage({ conversationId: first, role: 'user', content });
+      expect(rows.get(first)?.webSearch).toBe(true);
+    }
+    const second = await store.createConversation('book1', 'Second');
+    expect(rows.get(second)?.webSearch).toBeFalsy();
+    store.clearBook('book1');
+    await store.loadConversations('book1');
+    await store.setActiveConversation(first);
+    expect(useAIChatStore.getState().conversations.find((c) => c.id === first)?.webSearch).toBe(
+      true,
+    );
+    await store.setWebSearch('book1', false);
+    expect(rows.get(first)?.webSearch).toBe(false);
+    await store.setActiveConversation(second);
+    await store.setWebSearch('book1', true);
+    expect(rows.get(second)?.webSearch).toBe(true);
+    expect(rows.get(first)?.webSearch).toBe(false);
+    await store.setActiveConversation(null);
+    expect(useAIChatStore.getState().searchDraftBookHash).toBeNull();
+    mockGetConversations.mockReset();
+    mockSaveConversation.mockReset();
+    mockGetMessages.mockReset();
+  });
+
   // ── Initial state ──────────────────────────────────────────────
   describe('initial state', () => {
     test('has correct defaults', () => {

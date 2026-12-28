@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { cleanup, render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { cleanup, render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import { page } from 'vitest/browser';
 import { Composer } from '@/services/reedy/ui/Composer';
 import { AgentThread } from '@/services/reedy/ui/AgentThread';
@@ -24,7 +24,7 @@ vi.mock('@/store/aiChatStore', () => ({ useAIChatStore: () => null }));
 await import('@/styles/globals.css');
 afterEach(cleanup);
 
-it('requests web search for one question and returns focus to Reedy', () => {
+it('keeps search on across Reedy turns until explicitly switched off', () => {
   const onSend = vi.fn();
   render(
     <ChatScope bookKey='web-1' agent canSearchWeb>
@@ -38,7 +38,15 @@ it('requests web search for one question and returns focus to Reedy', () => {
   fireEvent.change(field, { target: { value: '徐爱生平' } });
   fireEvent.keyDown(field, { key: 'Enter' });
   expect(onSend).toHaveBeenCalledExactlyOnceWith('徐爱生平', true);
+  expect(toggle.getAttribute('aria-pressed')).toBe('true');
+  fireEvent.change(field, { target: { value: '他的著作' } });
+  fireEvent.keyDown(field, { key: 'Enter' });
+  expect(onSend).toHaveBeenLastCalledWith('他的著作', true);
+  fireEvent.click(toggle);
   expect(toggle.getAttribute('aria-pressed')).toBe('false');
+  fireEvent.change(field, { target: { value: '只看书内' } });
+  fireEvent.keyDown(field, { key: 'Enter' });
+  expect(onSend).toHaveBeenLastCalledWith('只看书内');
 });
 
 it('jumps to offscreen questions using the compact conversation marks in Reedy', async () => {
@@ -113,6 +121,41 @@ it('moves focus from a confirmed quote to Reedy and waits for a separate Enter t
   expect(onSend).not.toHaveBeenCalled();
   fireEvent.keyDown(input, { key: 'Enter' });
   expect(onSend).toHaveBeenCalledExactlyOnceWith('');
+});
+
+it('keeps the quote buttons visible on a phone and sends a Reedy follow-up once when idle', async () => {
+  await page.viewport(320, 600);
+  const onSend = vi.fn();
+  const assistant = (running: boolean) => (
+    <ChatScope bookKey='send-reedy' agent canSearchWeb>
+      <QuoteText id='answer' speaker='assistant'>
+        <p>知是行之始</p>
+      </QuoteText>
+      <Composer isRunning={running} onSend={onSend} onAbort={vi.fn()} />
+    </ChatScope>
+  );
+  const { rerender } = render(assistant(false));
+  fireEvent.click(screen.getByRole('button', { name: 'Search the web' }));
+  fireEvent.change(screen.getByRole('textbox'), { target: { value: '请举例' } });
+  rerender(assistant(true));
+  const range = document.createRange();
+  range.selectNodeContents(screen.getByText('知是行之始'));
+  document.getSelection()!.removeAllRanges();
+  document.getSelection()!.addRange(range);
+  fireEvent.click(await screen.findByRole('button', { name: 'Add to chat' }));
+  const editor = await screen.findByRole('dialog');
+  const send = within(editor).getByRole<HTMLButtonElement>('button', { name: 'Send' });
+  expect(send.getBoundingClientRect().right).toBeLessThanOrEqual(320);
+  expect(editor.scrollWidth).toBeLessThanOrEqual(editor.clientWidth);
+  fireEvent.change(within(editor).getByRole('textbox'), { target: { value: '如何理解？' } });
+  expect(send.disabled).toBe(true);
+  rerender(assistant(false));
+  expect(onSend).not.toHaveBeenCalled();
+  fireEvent.click(send);
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(onSend).toHaveBeenCalledExactlyOnceWith('请举例', true);
+  rerender(assistant(false));
+  expect(onSend).toHaveBeenCalledTimes(1);
 });
 
 it('inserts a newline at the selection and sends only on a fresh Enter outside IME composition', () => {

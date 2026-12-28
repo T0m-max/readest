@@ -1,6 +1,7 @@
 'use client';
 
 import { useTranslation } from '@/hooks/useTranslation';
+import { useAIChatStore } from '@/store/aiChatStore';
 import { useEffect, useRef, useState, type FC } from 'react';
 import { WebSearchButton } from './WebSearchButton';
 import { ConversationRail } from './ConversationRail';
@@ -33,7 +34,13 @@ import {
   Trash2Icon,
 } from 'lucide-react';
 
-import { useChatDraft, QuoteText, MessageSelection, QuoteCards } from './ChatAnnotations';
+import {
+  useChatDraft,
+  useQuoteSubmit,
+  QuoteText,
+  MessageSelection,
+  QuoteCards,
+} from './ChatAnnotations';
 import { handleComposerEnter, useQuoteFocus } from './composerInput';
 import { isIPad } from '@/utils/ipad';
 import { useIPadKeyboard } from './ipadComposer';
@@ -253,16 +260,37 @@ interface ComposerProps {
 const Composer: FC<ComposerProps> = ({ onClear, onResetIndex }) => {
   const _ = useTranslation();
   const draft = useChatDraft();
-  const input = useQuoteFocus(draft.notes.length);
+  const input = useQuoteFocus(draft.notes.length, draft.sending);
   const tablet = isIPad();
   const [expanded, setExpanded] = useState(false);
   useIPadKeyboard(input, tablet);
-  const [search, setSearch] = useState(false);
+  const bookHash = draft.bookKey.split('-')[0] ?? '';
+  const search = useAIChatStore((s) => {
+    const id = s.activeConversationId ?? s.implicitConversationId;
+    return (
+      s.conversations?.find((c) => c.id === id && c.bookHash === bookHash)?.webSearch ??
+      s.searchDraftBookHash === bookHash
+    );
+  });
+  const setWebSearch = useAIChatStore((s) => s.setWebSearch);
   const webSearch = draft.canSearchWeb && search;
   const runtime = useThreadRuntime();
   const text = useAssistantState((s) => s.composer.text);
   const isEmpty = !text.trim() && !draft.notes.some((n) => n.comment);
   const isRunning = useAssistantState((s) => s.thread.isRunning);
+  const loading = useAssistantState((s) => s.thread.isLoading || s.thread.isDisabled);
+  const sendWithContext = () => {
+    if (isEmpty || isRunning) return;
+    runtime.append({
+      role: 'user',
+      content: [{ type: 'text', text: text.trim() }],
+      metadata: { custom: { annotations: draft.notes, webSearch } },
+    });
+    runtime.composer.setText('');
+    setExpanded(false);
+    draft.clear();
+  };
+  useQuoteSubmit(draft, sendWithContext, isRunning, loading);
 
   return (
     <>
@@ -290,18 +318,12 @@ const Composer: FC<ComposerProps> = ({ onClear, onResetIndex }) => {
           }
         }}
         onSubmit={(e) => {
-          if (!isEmpty && !isRunning) setExpanded(false);
-          if (!draft.notes.length && !webSearch) return;
+          if (!draft.notes.length && !webSearch) {
+            if (!isEmpty && !isRunning) setExpanded(false);
+            return;
+          }
           e.preventDefault();
-          if (isEmpty || isRunning) return;
-          runtime.append({
-            role: 'user',
-            content: [{ type: 'text', text: text.trim() }],
-            metadata: { custom: { annotations: draft.notes, webSearch } },
-          });
-          runtime.composer.setText('');
-          setSearch(false);
-          draft.clear();
+          sendWithContext();
         }}
         data-empty={isEmpty}
         data-running={isRunning}
@@ -347,7 +369,7 @@ const Composer: FC<ComposerProps> = ({ onClear, onResetIndex }) => {
               <WebSearchButton
                 active={webSearch}
                 onToggle={() => {
-                  setSearch(!webSearch);
+                  void setWebSearch(bookHash, !webSearch);
                   input.current?.focus({ preventScroll: true });
                 }}
               />

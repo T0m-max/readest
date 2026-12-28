@@ -420,7 +420,9 @@ export function ReedyAssistant({
         />
       </div>
       <Composer
+        key={bookHash}
         isRunning={isRunning}
+        disabled={!runtime}
         allowWebSearch={
           !activeSkill?.toolAllowlist || activeSkill.toolAllowlist.includes('web_search')
         }

@@ -1,7 +1,12 @@
 'use client';
 
 import { useCallback, useState, type KeyboardEvent } from 'react';
-import { QuoteCards, useChatDraft, MessageSelection } from '@/components/assistant/ChatAnnotations';
+import {
+  QuoteCards,
+  useChatDraft,
+  useQuoteSubmit,
+  MessageSelection,
+} from '@/components/assistant/ChatAnnotations';
 import { handleComposerEnter, useQuoteFocus } from '@/components/assistant/composerInput';
 import { WebSearchButton } from '@/components/assistant/WebSearchButton';
 import { Send, Square, WandSparkles } from 'lucide-react';
@@ -47,7 +52,7 @@ export function Composer({
   onSkillSelect?: (id: string | null) => void;
 }) {
   const draft = useChatDraft();
-  const input = useQuoteFocus(draft.notes.length, disabled);
+  const input = useQuoteFocus(draft.notes.length, disabled || draft.sending);
   const [search, setSearch] = useState(false);
   const canSearch = draft.canSearchWeb && allowWebSearch;
   const hasComment = draft.notes.some((n) => n.comment);
@@ -58,9 +63,9 @@ export function Composer({
     if (!hasComment && trimmed.length === 0) return;
     if (canSearch && search) onSend(trimmed, true);
     else onSend(trimmed);
-    setSearch(false);
     setText('');
   }, [text, onSend, hasComment, search, canSearch]);
+  useQuoteSubmit(draft, send, isRunning, disabled);
 
   const handleKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>): void => {
     if (e.key === 'Escape' && isRunning) {

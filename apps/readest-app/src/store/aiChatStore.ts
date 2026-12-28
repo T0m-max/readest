@@ -8,6 +8,9 @@ interface AIChatState {
   // Auto-created notebook chats survive closing the panel without changing
   // the activeConversationId used as React's runtime key while streaming.
   implicitConversationId: string | null;
+  // Before the first notebook turn there is no conversation ID to save against.
+  searchDraftBookHash: string | null;
+  setWebSearch: (bookHash: string, enabled: boolean) => Promise<void>;
   activeConversationBookHash: string | null;
   conversations: AIConversation[];
   messages: AIMessage[];
@@ -33,6 +36,7 @@ function generateId(): string {
 export const useAIChatStore = create<AIChatState>((set, get) => ({
   activeConversationId: null,
   implicitConversationId: null,
+  searchDraftBookHash: null,
   activeConversationBookHash: null,
   conversations: [],
   messages: [],
@@ -71,7 +75,26 @@ export const useAIChatStore = create<AIChatState>((set, get) => ({
     }
   },
 
+  setWebSearch: async (bookHash, enabled) => {
+    const state = get();
+    const id = state.activeConversationId ?? state.implicitConversationId;
+    const conversation = state.conversations.find((c) => c.id === id && c.bookHash === bookHash);
+    if (!conversation) {
+      set({ searchDraftBookHash: enabled ? bookHash : null });
+      return;
+    }
+    const next = { ...conversation, webSearch: enabled };
+    set({ conversations: state.conversations.map((c) => (c.id === id ? next : c)) });
+    try {
+      await aiStore.saveConversation(next);
+    } catch (error) {
+      // Keep the chosen setting for this session if storage is unavailable.
+      console.warn('Unable to save conversation search setting', error);
+    }
+  },
+
   setActiveConversation: async (id: string | null) => {
+    set({ searchDraftBookHash: null });
     if (id === null) {
       set({
         activeConversationId: null,
@@ -113,6 +136,7 @@ export const useAIChatStore = create<AIChatState>((set, get) => ({
       id,
       bookHash,
       title: title.slice(0, 50) || 'New conversation',
+      ...(!activate && get().searchDraftBookHash === bookHash && { webSearch: true }),
       createdAt: now,
       updatedAt: now,
     };
@@ -122,6 +146,7 @@ export const useAIChatStore = create<AIChatState>((set, get) => ({
       conversations,
       activeConversationId: activate ? id : null,
       implicitConversationId: activate ? null : id,
+      searchDraftBookHash: null,
       activeConversationBookHash: bookHash,
       messages: [],
       currentBookHash: bookHash,
@@ -193,6 +218,7 @@ export const useAIChatStore = create<AIChatState>((set, get) => ({
 
   clearActiveConversation: () => {
     set({
+      searchDraftBookHash: null,
       activeConversationId: null,
       implicitConversationId: null,
       activeConversationBookHash: null,
@@ -201,6 +227,7 @@ export const useAIChatStore = create<AIChatState>((set, get) => ({
   },
 
   clearBook: (bookHash: string) => {
+    if (get().searchDraftBookHash === bookHash) set({ searchDraftBookHash: null });
     const { currentBookHash, activeConversationBookHash } = get();
     const clearCurrentBook = currentBookHash === bookHash;
     const clearActive =

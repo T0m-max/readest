@@ -3404,8 +3404,9 @@ const Annotator: React.FC<{ bookKey: string; contentInsets: Insets; gridInsets?:
       {pendingQuote && (
         <QuoteEditor
           pending={pendingQuote}
-          onSave={(note) => {
-            draft.save(note);
+          busy={draft.busy}
+          onSave={(note, send) => {
+            draft.save(note, send);
             showChat();
           }}
           onClose={() => {

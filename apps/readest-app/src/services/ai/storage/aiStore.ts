@@ -373,6 +373,9 @@ class AIStore {
             : conversation;
         store.put({
           ...latest,
+          // A title received from another device does not carry this device's
+          // permission to search the web in this conversation.
+          webSearch: conversation.webSearch ?? saved?.webSearch,
           updatedAt: Math.max(saved?.updatedAt ?? 0, conversation.updatedAt),
         });
         savedHere = true;

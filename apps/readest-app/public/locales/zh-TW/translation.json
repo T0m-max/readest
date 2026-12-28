@@ -1292,6 +1292,7 @@
   "Open in {{name}}": "在 {{name}} 中開啟",
   "Book Fingerprint": "書籍指紋",
   "Search the web": "網路搜尋",
+  "Search the web for this conversation": "在此對話中使用網路搜尋",
   "App deeplink (readest://)": "應用程式深層連結 (readest://)",
   "Universal web link (https://)": "通用網頁連結 (https://)",
   "Name cannot be empty.": "名稱不能為空。",

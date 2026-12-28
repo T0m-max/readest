@@ -102,6 +102,7 @@ export interface AIConversation {
   id: string;
   bookHash: string;
   title: string;
+  webSearch?: boolean;
   titleUpdatedAt?: number;
   deleted?: boolean;
   createdAt: number;

@@ -11,7 +11,7 @@ import {
 } from 'react';
 import { createPortal } from 'react-dom';
 import { create } from 'zustand';
-import { Check, MessageSquareQuote, LocateFixed, X } from 'lucide-react';
+import { ArrowUp, Check, MessageSquareQuote, LocateFixed, X } from 'lucide-react';
 import { useTranslation } from '@/hooks/useTranslation';
 import { useAIChatStore } from '@/store/aiChatStore';
 import { handleComposerEnter } from './composerInput';
@@ -25,7 +25,9 @@ import {
 type Anchor = Pick<DOMRect, 'top' | 'bottom' | 'left' | 'right'>;
 export type PendingQuote = { note: ChatAnnotation; rect: Anchor };
 const empty: ChatAnnotation[] = [];
-const useDrafts = create<Record<string, ChatAnnotation[]>>(() => ({}));
+type Draft = { notes: ChatAnnotation[]; send?: boolean };
+const useDrafts = create<Record<string, Draft>>(() => ({}));
+const useBusy = create<Record<string, boolean>>(() => ({}));
 const Scope = createContext({
   bookKey: '',
   address: '',
@@ -43,18 +45,24 @@ function useAddress(bookKey: string, agent: boolean) {
 }
 
 function useNotes(address: string) {
-  const notes = useDrafts((s) => s[address] ?? empty);
-  const update = (next: ChatAnnotation[]) => useDrafts.setState({ [address]: next });
-  const save = (note: ChatAnnotation) => {
-    const current = useDrafts.getState()[address] ?? empty;
+  const draft = useDrafts((s) => s[address]);
+  const notes = draft?.notes ?? empty;
+  const busy = useBusy((s) => !!s[address]);
+  const update = (next: ChatAnnotation[], send = false) =>
+    useDrafts.setState({ [address]: { notes: next, send } });
+  const save = (note: ChatAnnotation, send = false) => {
+    const current = useDrafts.getState()[address]?.notes ?? empty;
     update(
       current.some((n) => n.id === note.id)
         ? current.map((n) => (n.id === note.id ? note : n))
         : [...current, note],
+      send && !useBusy.getState()[address],
     );
   };
   return {
     notes,
+    busy,
+    sending: !!draft?.send,
     save,
     remove: (id: string) => update(notes.filter((n) => n.id !== id)),
     clear: () => update([]),
@@ -62,12 +70,43 @@ function useNotes(address: string) {
 }
 
 export function useBookDraft(bookKey: string, agent: boolean) {
-  return useNotes(useAddress(bookKey, agent));
+  const address = useAddress(bookKey, agent);
+  // Leaving before the assistant mounts must never send on a later visit.
+  useEffect(
+    () => () => {
+      const pending = useDrafts.getState()[address];
+      if (pending?.send) useDrafts.setState({ [address]: { notes: pending.notes } });
+    },
+    [address],
+  );
+  return useNotes(address);
 }
 
 export function useChatDraft() {
   const scope = useContext(Scope);
   return { ...scope, ...useNotes(scope.address) };
+}
+
+// A book quote can mount the composer. Consume the exact draft once, after the
+// thread is ready, even if sending switches the empty thread to its message view.
+export function useQuoteSubmit(
+  { address, notes, sending }: ReturnType<typeof useChatDraft>,
+  submit: () => void,
+  running: boolean,
+  loading = false,
+) {
+  useLayoutEffect(() => {
+    if (!address || !running) return;
+    useBusy.setState({ [address]: true });
+    return () => useBusy.setState({ [address]: false });
+  }, [address, running]);
+  useEffect(() => {
+    if (!sending || loading) return;
+    const current = useDrafts.getState()[address];
+    if (!current?.send || current.notes !== notes) return;
+    useDrafts.setState({ [address]: { notes } });
+    if (!running) submit();
+  }, [address, notes, sending, loading, running, submit]);
 }
 
 export function ChatScope({
@@ -113,10 +152,12 @@ export function QuoteEditor({
   pending,
   onClose,
   onSave,
+  busy = false,
 }: {
   pending: PendingQuote;
   onClose: () => void;
-  onSave: (note: ChatAnnotation) => void;
+  onSave: (note: ChatAnnotation, send?: boolean) => void;
+  busy?: boolean;
 }) {
   const _ = useTranslation();
   const [text, setText] = useState(pending.note.comment);
@@ -124,6 +165,12 @@ export function QuoteEditor({
   const [scope, setScope] = useState(pending.note.scope);
   const ref = useRef<HTMLFormElement>(null);
   const input = useRef<HTMLTextAreaElement>(null);
+  const finish = (send: boolean) => {
+    const comment = text.trim();
+    if (send && (busy || !comment)) return;
+    onSave({ ...pending.note, scope, comment }, send);
+    onClose();
+  };
   useLayoutEffect(() => {
     const el = ref.current!;
     const place = () => {
@@ -177,8 +224,7 @@ export function QuoteEditor({
         onSubmit={(e) => {
           e.preventDefault();
           e.stopPropagation();
-          onSave({ ...pending.note, scope, comment: text.trim() });
-          onClose();
+          finish(false);
         }}
       >
         <blockquote className='border-base-content/30 text-base-content/70 max-h-24 shrink-0 overflow-auto border-s-2 ps-2 text-xs whitespace-pre-wrap select-text'>
@@ -194,10 +240,12 @@ export function QuoteEditor({
           onChange={(e) => setText(e.target.value)}
           onKeyDown={(e) => handleComposerEnter(e, setText, () => ref.current?.requestSubmit())}
         />
-        <div className='flex items-center gap-1.5'>
+        <div
+          className={`flex items-center gap-1.5 ${tablet ? '[&>button]:min-h-11 [&>button]:min-w-11' : ''}`}
+        >
           <select
             aria-label={_('Quote context')}
-            className='select select-xs eink-bordered me-auto max-w-[65%] text-xs'
+            className='select select-xs eink-bordered me-auto min-w-0 max-w-[65%] shrink text-xs'
             value={scope}
             onChange={(e) => setScope(e.target.value as ChatAnnotation['scope'])}
           >
@@ -215,11 +263,21 @@ export function QuoteEditor({
             <X size={15} />
           </button>
           <button
-            className='btn btn-circle btn-contrast btn-sm'
+            className='btn btn-circle btn-ghost btn-sm eink-bordered'
             type='submit'
+            title={_('Done')}
             aria-label={_('Add to chat')}
           >
             <Check size={16} />
+          </button>
+          <button
+            type='button'
+            className='btn btn-contrast btn-sm shrink-0 gap-1 rounded-full px-3'
+            disabled={busy || !text.trim()}
+            onClick={() => finish(true)}
+          >
+            <ArrowUp size={16} aria-hidden />
+            {_('Send')}
           </button>
         </div>
       </form>
@@ -341,7 +399,7 @@ const locatedRanges = new WeakSet<Range>();
 // One listener per notebook, including mobile selection-handle changes.
 export function MessageSelection() {
   const _ = useTranslation();
-  const { address, save } = useChatDraft();
+  const { address, save, busy } = useChatDraft();
   const [pick, setPick] = useState<PendingQuote | null>(null);
   const [edit, setEdit] = useState<PendingQuote | null>(null);
   useEffect(() => {
@@ -381,7 +439,8 @@ export function MessageSelection() {
       document.removeEventListener('scroll', hide, true);
     };
   }, [address, edit]);
-  if (edit) return <QuoteEditor pending={edit} onSave={save} onClose={() => setEdit(null)} />;
+  if (edit)
+    return <QuoteEditor pending={edit} onSave={save} busy={busy} onClose={() => setEdit(null)} />;
   if (!pick) return null;
   const { rect } = pick;
   return createPortal(
@@ -407,7 +466,7 @@ export function MessageSelection() {
 
 export function QuoteCards({ sent }: { sent?: ChatAnnotation[] }) {
   const _ = useTranslation();
-  const { bookKey, notes, save, remove, address } = useChatDraft();
+  const { bookKey, notes, save, remove, address, busy } = useChatDraft();
   const [edit, setEdit] = useState<PendingQuote | null>(null);
   const [detail, setDetail] = useState('');
   const [missing, setMissing] = useState('');
@@ -520,7 +579,9 @@ export function QuoteCards({ sent }: { sent?: ChatAnnotation[] }) {
             )}
           </div>
         ))}
-      {edit && <QuoteEditor pending={edit} onClose={() => setEdit(null)} onSave={save} />}
+      {edit && (
+        <QuoteEditor pending={edit} onClose={() => setEdit(null)} onSave={save} busy={busy} />
+      )}
     </>
   );
 }

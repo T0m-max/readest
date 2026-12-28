@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
-import { useBookDraft } from '@/components/assistant/ChatAnnotations';
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { QuoteEditor, useBookDraft } from '@/components/assistant/ChatAnnotations';
+import { useState } from 'react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { AIMessage } from '@/services/ai/types';
 import AIAssistant from '@/app/reader/components/notebook/AIAssistant';
@@ -179,6 +180,100 @@ it('sends a book comment from a draft with no index or main question, and saves 
   );
   expect(chat.indexBook).not.toHaveBeenCalled();
 });
+it('sends from the quote popup once when it opens an unindexed chat with an earlier draft', async () => {
+  book.indexed = false;
+  chat.activeConversationId = null;
+  const note = {
+    id: 'second',
+    text: '行是知之成',
+    comment: '',
+    before: '',
+    after: '',
+    scope: 'smart' as const,
+    source: {
+      kind: 'book' as const,
+      bookHash: 'book',
+      section: 6,
+      chapter: '徐爱录',
+      cfi: 'book-location',
+    },
+  };
+  function Reader() {
+    const { save } = useBookDraft('book-pen', false);
+    const [open, setOpen] = useState(false);
+    return open ? (
+      <AIAssistant bookKey='book-pen' />
+    ) : (
+      <>
+        <button onClick={() => save({ ...note, id: 'first', text: '知是行之始' })}>
+          First quote
+        </button>
+        <QuoteEditor
+          pending={{ note, rect: new DOMRect(12, 48, 100, 20) }}
+          onSave={save}
+          onClose={() => setOpen(true)}
+        />
+      </>
+    );
+  }
+  render(<Reader />);
+  fireEvent.click(screen.getByText('First quote'));
+  const dialog = within(screen.getByRole('dialog'));
+  const sendNow = dialog.getByRole<HTMLButtonElement>('button', { name: 'Send' });
+  expect(sendNow.disabled).toBe(true);
+  fireEvent.change(dialog.getByRole('textbox'), { target: { value: ' 比较这两句 ' } });
+  fireEvent.change(dialog.getByRole('combobox'), { target: { value: 'paragraph' } });
+  fireEvent.click(sendNow);
+  fireEvent.click(sendNow);
+  await screen.findByText('Ready to read');
+  expect(chat.run).toHaveBeenCalledTimes(1);
+  expect(chat.indexBook).not.toHaveBeenCalled();
+  expect(chat.addMessage.mock.calls[0]?.[0]).toMatchObject({
+    annotations: [{ text: '知是行之始' }, { ...note, comment: '比较这两句', scope: 'paragraph' }],
+  });
+  expect(screen.queryByRole('button', { name: 'Remove quote' })).toBeNull();
+});
+
+it('keeps the quote as a draft if the reader closes before its chat can mount', async () => {
+  chat.activeConversationId = null;
+  book.indexed = false;
+  function Reader() {
+    const { save } = useBookDraft('book-closed', false);
+    return (
+      <button
+        onClick={() =>
+          save(
+            {
+              id: 'cancelled',
+              text: '知行合一',
+              comment: '如何理解？',
+              before: '',
+              after: '',
+              scope: 'smart',
+              source: {
+                kind: 'book',
+                bookHash: 'book',
+                section: 6,
+                chapter: '徐爱录',
+                cfi: 'location',
+              },
+            },
+            true,
+          )
+        }
+      >
+        Send
+      </button>
+    );
+  }
+  const reader = render(<Reader />);
+  fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+  reader.unmount();
+  render(<AIAssistant bookKey='book-closed' />);
+  await screen.findByRole('button', { name: 'Remove quote' });
+  expect(chat.run).not.toHaveBeenCalled();
+});
+
 it('resumes an implicit unindexed chat after going back to the book for another quote', async () => {
   book.indexed = false;
   chat.activeConversationId = null;
@@ -262,7 +357,10 @@ it('restores an unindexed thread and follows the original runtime id after stora
   await waitFor(() => expect(document.getSelection()?.toString()).toBe('bright'));
   expect(chat.run).not.toHaveBeenCalled();
 });
-it('quotes selected AI text with an independent comment before sending', async () => {
+it.each([
+  'Add to chat',
+  'Send',
+])('quotes selected AI text and keeps the current question with %s', async (action) => {
   chat.messages = [
     {
       id: 's1',
@@ -274,6 +372,7 @@ it('quotes selected AI text with an independent comment before sending', async (
   ];
   render(<AIAssistant bookKey='book-2' />);
   const text = (await screen.findByText('A violet flower.')).firstChild!;
+  if (action === 'Send') fireEvent.change(messageBox(), { target: { value: 'Explain' } });
   const r = document.createRange();
   r.setStart(text, 2);
   r.setEnd(text, 8);
@@ -285,10 +384,13 @@ it('quotes selected AI text with an independent comment before sending', async (
   fireEvent.click(await screen.findByRole('button', { name: 'Add to chat' }));
   const input = screen.getByPlaceholderText('Ask about this selection…');
   fireEvent.change(input, { target: { value: 'Why purple?' } });
-  fireEvent.click(screen.getByRole('button', { name: 'Add to chat' }));
-  expect(chat.run).not.toHaveBeenCalled();
-  await send('Explain');
+  fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: action }));
+  if (action === 'Add to chat') {
+    expect(chat.run).not.toHaveBeenCalled();
+    await send('Explain');
+  }
   await screen.findByText('Ready to read');
+  expect(chat.run).toHaveBeenCalledTimes(1);
   await waitFor(() =>
     expect(chat.addMessage.mock.calls[0]?.[0]).toMatchObject({
       content: 'Explain',
