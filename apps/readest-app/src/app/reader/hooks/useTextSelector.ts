@@ -33,6 +33,7 @@ import { paintPdfSelection } from '@/utils/pdfSelection';
 import { getPdfCaretPosition, getPdfCfiRange } from '@/utils/pdfText';
 import { useAutoPageTurn } from './useAutoPageTurn';
 import { useInstantAnnotation } from './useInstantAnnotation';
+import { beginPencilSelection } from '../utils/pencilSelection';
 import {
   applyCrossDocSegments,
   buildCrossDocSegments,
@@ -95,6 +96,7 @@ export const useTextSelector = (
   setExternalDragPoint: React.Dispatch<React.SetStateAction<Point | null>>,
   getAnnotationText: (range: Range) => Promise<string>,
   handleDismissPopup: () => void,
+  onPencilSelection?: () => void,
 ) => {
   const { appService } = useEnv();
   const { getView, getViewSettings, getProgress } = useReaderStore();
@@ -894,7 +896,22 @@ export const useTextSelector = (
     imageHold.current = { timer, x: clientX, y: clientY };
   };
 
+  const pencilDrag = useRef<ReturnType<typeof beginPencilSelection>>(null);
+  const finishPencilDrag = (cancel = false) => {
+    const drag = pencilDrag.current;
+    if (!drag) return false;
+    drag.dispose();
+    pencilDrag.current = null;
+    if (drag.moved) {
+      guardProgrammaticSelection();
+      if (cancel) drag.doc.getSelection()?.removeAllRanges();
+      releaseProgrammaticSelection();
+    }
+    return drag.moved;
+  };
+
   const handlePointerDown = (doc: Document, index: number, ev: PointerEvent) => {
+    finishPencilDrag(true);
     navigatedSelectionRef.current = false;
     beginSelectionDrag();
     setImageHoldClick(bookKey, null);
@@ -926,15 +943,20 @@ export const useTextSelector = (
     dragAnchorRef.current = null;
     pdfDragRef.current = null;
 
+    pencilDrag.current = beginPencilSelection(doc, ev);
     if (isInstantAnnotationEnabled()) {
       const eligible = handleInstantAnnotationPointerDown(doc, index, ev);
-      if (!eligible) return;
-      const isTouch = ev.pointerType === 'touch' || ev.pointerType === 'pen';
+      if (!eligible) {
+        finishPencilDrag();
+        return;
+      }
+      const isTouch =
+        ev.pointerType === 'touch' || (ev.pointerType === 'pen' && !pencilDrag.current);
       if (isTouch) {
         // Touch: gate behind a still hold so a tap or swipe still turns the page.
         armInstantHold(doc, index, ev);
       } else {
-        // Mouse: a press-drag is an unambiguous highlight intent; engage at once.
+        // Mouse or Pencil: a press-drag can highlight immediately.
         ev.preventDefault();
         startInstantAnnotating(doc, index, ev.pointerId, ev.target as HTMLElement, {
           x: ev.clientX,
@@ -1014,6 +1036,14 @@ export const useTextSelector = (
   };
 
   const handlePointerMove = (doc: Document, index: number, ev: PointerEvent) => {
+    const pencil = pencilDrag.current;
+    if (pencil) {
+      if (pencil.doc !== doc || pencil.pointerId !== ev.pointerId) return;
+      if (!isInstantAnnotating.current) {
+        pencil.extend(ev);
+        return;
+      }
+    }
     // foliate-js pans the page with this drag
     if (ev.defaultPrevented) pdfDragRef.current = null;
     const doubleClick = mouseDoubleClickRef.current;
@@ -1038,7 +1068,7 @@ export const useTextSelector = (
       // In scroll mode, detect gesture direction before committing to annotation.
       // Cancel if the gesture is along the scroll axis (vertical for normal, horizontal
       // for vertical writing mode) since the user likely intends to scroll.
-      if (!isInstantAnnotated.current && annotationStartPoint.current) {
+      if (!pencil && !isInstantAnnotated.current && annotationStartPoint.current) {
         const dx = Math.abs(ev.clientX - annotationStartPoint.current.x);
         const dy = Math.abs(ev.clientY - annotationStartPoint.current.y);
         const distance = Math.sqrt(dx * dx + dy * dy);
@@ -1114,7 +1144,9 @@ export const useTextSelector = (
     return noteSelectionDrag(doc);
   };
 
-  const handlePointerCancel = (doc: Document, _index: number, _ev: PointerEvent) => {
+  const handlePointerCancel = (doc: Document, _index: number, ev: PointerEvent) => {
+    if (pencilDrag.current && pencilDrag.current.pointerId !== ev.pointerId) return;
+    finishPencilDrag(true);
     isPointerDown.current = false;
     // A cancelled press never clicks, so it has no single click to consume.
     isTapDismissingPopup.current = false;
@@ -1241,6 +1273,12 @@ export const useTextSelector = (
   };
 
   const handlePointerUp = async (doc: Document, index: number, ev?: PointerEvent) => {
+    const pencil = pencilDrag.current;
+    if (pencil && ev) {
+      if (pencil.pointerId !== ev.pointerId || pencil.doc !== doc) return;
+      if (!isInstantAnnotating.current) pencil.extend(ev);
+    }
+    const selectedWithPencil = finishPencilDrag();
     // A held finger can outlast the window started when the viewer opened.
     releaseImageHoldClick(bookKey);
     isPointerDown.current = false;
@@ -1332,7 +1370,11 @@ export const useTextSelector = (
       // iOS no longer needs a special path: the native plugin
       // (ContextMenuSuppressor) suppresses the system selection menu, so
       // iOS selections go through the same path as desktop.
-      if (isPointerInside || changedMouseSelection) {
+      if (selectedWithPencil) {
+        isUpToPopup.current = true;
+        onPencilSelection?.();
+        await makeSelection(sel, index);
+      } else if (isPointerInside || changedMouseSelection) {
         isUpToPopup.current = true;
         makeSelection(sel, index, true, false, trimPoint, !!trimPoint || isTouchWordSelection(sel));
       } else if (appService?.isAndroidApp) {
@@ -1509,6 +1551,7 @@ export const useTextSelector = (
   };
 
   const handleTouchCancel = () => {
+    finishPencilDrag(true);
     clearLookupPreview();
     isTouchStarted.current = false;
     isTapDismissingPopup.current = false;
@@ -1549,7 +1592,7 @@ export const useTextSelector = (
     if (recutRestoredSelection(sel)) return false;
     // Echo of our own programmatic selection writes (handle suppression or a
     // custom-handle drag) — not user input.
-    if (programmaticSelectionRef.current) return false;
+    if (programmaticSelectionRef.current || pencilDrag.current?.doc === doc) return false;
     // Each page has its own registry: another page's change keeps this preview.
     if (lookupPreview.current === doc.defaultView?.CSS?.highlights) clearLookupPreview();
     // Every step counts, including ones deferred or skipped below.
@@ -1710,6 +1753,7 @@ export const useTextSelector = (
     });
     return () => {
       // Closing the reader over a selection fires no selectionchange.
+      pencilDrag.current?.dispose();
       holdSystemSelectionMenuOff(selectionMenuHolder, false);
       clearLookupPreview();
       eventDispatcher.offSync('iframe-single-click', handleSingleClick);

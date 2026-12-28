@@ -15,7 +15,7 @@ import { Check, MessageSquareQuote, LocateFixed, X } from 'lucide-react';
 import { useTranslation } from '@/hooks/useTranslation';
 import { useAIChatStore } from '@/store/aiChatStore';
 import { handleComposerEnter } from './composerInput';
-import { isIPad } from './ipadComposer';
+import { isIPad } from '@/utils/ipad';
 import {
   captureAnnotation,
   resolveQuote,

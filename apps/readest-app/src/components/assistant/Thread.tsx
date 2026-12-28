@@ -35,7 +35,8 @@ import {
 
 import { useChatDraft, QuoteText, MessageSelection, QuoteCards } from './ChatAnnotations';
 import { handleComposerEnter, useQuoteFocus } from './composerInput';
-import { isIPad, useIPadKeyboard } from './ipadComposer';
+import { isIPad } from '@/utils/ipad';
+import { useIPadKeyboard } from './ipadComposer';
 import type { ChatAnnotation } from '@/services/ai/chatAnnotations';
 import { MarkdownText } from './MarkdownText';
 import { Button } from '@/components/ui/button';

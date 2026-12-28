@@ -835,6 +835,10 @@ const Annotator: React.FC<{ bookKey: string; contentInsets: Insets; gridInsets?:
     setExternalDragPoint,
     getAnnotationText,
     handleDismissPopup,
+    // A deliberate Pencil drag can finish before the finger long-press threshold.
+    () => {
+      pointerDownTimeRef.current = 0;
+    },
   );
 
   const handleDismissPopupAndSelection = () => {

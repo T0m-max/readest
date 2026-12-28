@@ -127,6 +127,113 @@ afterEach(() => {
   cleanup();
 });
 
+describe('Apple Pencil in the book iframe', () => {
+  const page = document;
+  let paragraph: HTMLElement;
+  const pointer = (x: number, pointerType = 'pen') =>
+    ({
+      pointerType,
+      pointerId: 8,
+      button: 0,
+      buttons: 1,
+      clientX: x,
+      clientY: 10,
+      target: paragraph,
+      preventDefault: vi.fn(),
+    }) as unknown as PointerEvent;
+  beforeEach(() => {
+    vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Safari (Macintosh)');
+    vi.spyOn(navigator, 'maxTouchPoints', 'get').mockReturnValue(5);
+    page.body.innerHTML = '<p>知是行之始，行是知之成</p>';
+    paragraph = page.querySelector('p')!;
+    const text = paragraph.firstChild!;
+    const rect = { left: 0, right: 110, top: 0, bottom: 20, width: 110, height: 20 };
+    vi.spyOn(Range.prototype, 'getClientRects').mockReturnValue([rect] as unknown as DOMRectList);
+    Object.defineProperty(page, 'caretPositionFromPoint', {
+      configurable: true,
+      value: (x: number) => ({ offsetNode: text, offset: Math.round(x / 10) }),
+    });
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+    Reflect.deleteProperty(page, 'caretPositionFromPoint');
+    page.getSelection()?.removeAllRanges();
+    paragraph.remove();
+  });
+  test.each([
+    [10, 50],
+    [50, 10],
+  ])('publishes the exact drag once on lift (%i to %i)', async (from, to) => {
+    const { result, setSelection } = setup(async (r) => r.toString());
+    const api = result.current;
+    api.handlePointerDown(page, 0, pointer(from));
+    api.handleTouchStart();
+    api.handlePointerMove(page, 0, pointer(to));
+    expect(page.getSelection()?.toString()).toBe('是行之始');
+    api.handleSelectionchange(page, 0);
+    await flush();
+    expect(setSelection).not.toHaveBeenCalled();
+    await api.handlePointerUp(page, 0, pointer(to));
+    api.handleTouchEnd();
+    await flush();
+    expect(setSelection).toHaveBeenCalledTimes(1);
+    expect(setSelection).toHaveBeenCalledWith(expect.objectContaining({ text: '是行之始' }));
+  });
+  test('claims only stylus moves on text and releases the swipe handler on lift', async () => {
+    const { result, setSelection } = setup();
+    const api = result.current;
+    const swipe = (touchType: string) => {
+      const touch = { touchType };
+      const ev = Object.assign(new Event('touchmove', { bubbles: true, cancelable: true }), {
+        touches: [touch],
+        changedTouches: [touch],
+      });
+      paragraph.dispatchEvent(ev);
+      return ev.defaultPrevented;
+    };
+    api.handlePointerDown(page, 0, pointer(10));
+    expect(swipe('direct')).toBe(false);
+    expect(swipe('stylus')).toBe(true);
+    await api.handlePointerUp(page, 0, pointer(12));
+    expect(swipe('stylus')).toBe(false);
+    expect(setSelection).not.toHaveBeenCalled();
+  });
+  test('leaves links, drawing surfaces, blank margins and non-iPad pens alone', async () => {
+    const { result, setSelection } = setup();
+    const api = result.current;
+    for (const tag of ['a', 'canvas', 'button']) {
+      const target = document.createElement(tag);
+      target.setAttribute('href', '#note');
+      api.handlePointerDown(page, 0, Object.assign(pointer(10), { target }));
+      api.handlePointerMove(page, 0, pointer(50));
+      await api.handlePointerUp(page, 0, pointer(50));
+    }
+    api.handlePointerDown(page, 0, Object.assign(pointer(10), { clientY: 100 }));
+    api.handlePointerMove(page, 0, pointer(50));
+    await api.handlePointerUp(page, 0, pointer(50));
+    vi.spyOn(navigator, 'maxTouchPoints', 'get').mockReturnValue(0);
+    api.handlePointerDown(page, 0, pointer(10));
+    api.handlePointerMove(page, 0, pointer(50));
+    await api.handlePointerUp(page, 0, pointer(50));
+    expect(page.getSelection()?.isCollapsed).toBe(true);
+    expect(setSelection).not.toHaveBeenCalled();
+  });
+  test('drops the preview on cancel and leaves a subsequent finger swipe native', async () => {
+    const { result, setSelection } = setup();
+    const api = result.current;
+    api.handlePointerDown(page, 0, pointer(10));
+    api.handlePointerMove(page, 0, pointer(50));
+    expect(page.getSelection()?.toString()).toBe('是行之始');
+    api.handlePointerCancel(page, 0, pointer(50));
+    expect(page.getSelection()?.isCollapsed).toBe(true);
+    api.handlePointerDown(page, 0, pointer(10, 'touch'));
+    api.handlePointerMove(page, 0, pointer(50, 'touch'));
+    await api.handlePointerUp(page, 0, pointer(50, 'touch'));
+    expect(page.getSelection()?.isCollapsed).toBe(true);
+    expect(setSelection).not.toHaveBeenCalled();
+  });
+});
+
 describe('touch selectionchange defers to the gesture end (toolbar flash)', () => {
   test('selectionchange during an active touch drag does not update the selection', async () => {
     const { result, setSelection } = setup();
