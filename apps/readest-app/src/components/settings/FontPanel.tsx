@@ -1,5 +1,5 @@
 import clsx from 'clsx';
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 
 import {
   CJK_EXCLUDE_PATTENS,
@@ -10,7 +10,6 @@ import {
   LINUX_FONTS,
   MACOS_FONTS,
   MONOSPACE_FONTS,
-  NON_FREE_FONTS,
   SANS_SERIF_FONTS,
   SERIF_FONTS,
   WINDOWS_FONTS,
@@ -19,25 +18,22 @@ import { useEnv } from '@/context/EnvContext';
 import { useReaderStore } from '@/store/readerStore';
 import { useTranslation } from '@/hooks/useTranslation';
 import { useSettingsStore } from '@/store/settingsStore';
+import { getFontNameFamily, useFontPreviews } from '@/hooks/useFontPreviews';
 import { useCustomFontStore } from '@/store/customFontStore';
 import { getOSPlatform, isCJKEnv } from '@/utils/misc';
 import { getSysFontsList } from '@/utils/bridge';
 import { isCJKStr } from '@/utils/lang';
+import { filterNonFreeFonts } from '@/utils/nonFreeFonts';
 import { isTauriAppPlatform } from '@/services/environment';
 import { useResetViewSettings } from '@/hooks/useResetSettings';
 import { saveViewSettings } from '@/helpers/settings';
 import { mountAdditionalFonts } from '@/styles/fonts';
 import type { ViewSettings } from '@/types/book';
 import { SettingsPanelPanelProp } from './SettingsDialog';
-import {
-  BoxedList,
-  NavigationRow,
-  SettingLabel,
-  SettingsRow,
-  SettingsSwitchRow,
-} from './primitives';
+import { BoxedList, NavigationRow, SettingLabel, SettingsRow } from './primitives';
 import NumberInput from './NumberInput';
 import FontDropdown from './FontDropDown';
+import FallbackFonts from './FallbackFonts';
 import CustomFonts from './CustomFonts';
 import { Toggle } from '../primitives/toggle';
 
@@ -59,15 +55,12 @@ interface FontFaceProps {
   moreOptions?: string[];
   selected: string;
   onSelect: (option: string) => void;
+  override?: React.ComponentProps<typeof FontDropdown>['override'];
   'data-setting-id'?: string;
 }
 
 const handleFontFaceFont = (option: string, family: string) => {
-  return `'${option}', ${family}`;
-};
-
-const filterNonFreeFonts = (font: string) => {
-  return !['android', 'linux'].includes(getOSPlatform()) || !NON_FREE_FONTS.includes(font);
+  return getFontNameFamily(option, family);
 };
 
 const FontFace = ({
@@ -78,6 +71,7 @@ const FontFace = ({
   moreOptions,
   selected,
   onSelect,
+  override,
   'data-setting-id': settingId,
 }: FontFaceProps) => {
   const _ = useTranslation();
@@ -94,6 +88,7 @@ const FontFace = ({
         selected={selected}
         onSelect={onSelect}
         onGetFontFamily={handleFontFaceFont}
+        override={override}
       />
     </div>
   );
@@ -102,9 +97,9 @@ const FontFace = ({
 const FontPanel: React.FC<SettingsPanelPanelProp> = ({ bookKey, onRegisterReset }) => {
   const _ = useTranslation();
   const { envConfig, appService } = useEnv();
-  const { getView, getViewSettings } = useReaderStore();
+  const { bookKeys, getView, getViewSettings, recreateViewer } = useReaderStore();
   const { settings, fontPanelView, setFontPanelView } = useSettingsStore();
-  const { fonts: allCustomFonts, getFontFamilies } = useCustomFontStore();
+  const { fonts: allCustomFonts, folderFonts, getFontFamilies } = useCustomFontStore();
   const viewSettings = getViewSettings(bookKey) || settings.globalViewSettings;
   const view = getView(bookKey);
 
@@ -146,6 +141,7 @@ const FontPanel: React.FC<SettingsPanelPanelProp> = ({ bookKey, onRegisterReset 
   const [minFontSize, setMinFontSize] = useState(viewSettings.minimumFontSize);
   const [overrideFont, setOverrideFont] = useState(viewSettings.overrideFont);
   const [defaultCJKFont, setDefaultCJKFont] = useState(viewSettings.defaultCJKFont);
+  const [fallbackFonts, setFallbackFonts] = useState(viewSettings.fallbackFonts ?? []);
   const [serifFont, setSerifFont] = useState(viewSettings.serifFont);
   const [sansSerifFont, setSansSerifFont] = useState(viewSettings.sansSerifFont);
   const [monospaceFont, setMonospaceFont] = useState(viewSettings.monospaceFont);
@@ -155,11 +151,21 @@ const FontPanel: React.FC<SettingsPanelPanelProp> = ({ bookKey, onRegisterReset 
   const [fontWeight, setFontWeight] = useState(viewSettings.fontWeight);
 
   const [customFonts, setCustomFonts] = useState<string[]>(getFontFamilies());
-  const [CJKFonts, setCJKFonts] = useState<string[]>(() => {
-    return genCJKFontsList([...customFonts, ...sysFonts]);
-  });
+  const CJKFonts = useMemo(
+    () => genCJKFontsList([...customFonts, ...sysFonts]),
+    [customFonts, sysFonts],
+  );
 
   const resetToDefaults = useResetViewSettings();
+
+  const handleFallbackFonts = async (fonts: string[]) => {
+    setFallbackFonts(fonts);
+    const hasFallback = (key: string) => !!getViewSettings(key)?.fallbackFonts?.length;
+    const without = bookKeys.filter((key) => !hasFallback(key));
+    await saveViewSettings(envConfig, bookKey, 'fallbackFonts', fonts);
+    // A book's own font lists take them from when it is laid out (addFallbackFonts).
+    for (const key of without) if (hasFallback(key)) recreateViewer(envConfig, key);
+  };
 
   const handleReset = () => {
     resetToDefaults({
@@ -168,6 +174,7 @@ const FontPanel: React.FC<SettingsPanelPanelProp> = ({ bookKey, onRegisterReset 
       minimumFontSize: setMinFontSize,
       overrideFont: setOverrideFont,
       defaultCJKFont: setDefaultCJKFont,
+      fallbackFonts: handleFallbackFonts,
       serifFont: setSerifFont,
       sansSerifFont: setSansSerifFont,
       monospaceFont: setMonospaceFont,
@@ -190,15 +197,8 @@ const FontPanel: React.FC<SettingsPanelPanelProp> = ({ bookKey, onRegisterReset 
   }, [appService]);
 
   useEffect(() => {
-    setCJKFonts((prev) => {
-      const newFonts = genCJKFontsList([...customFonts, ...sysFonts]);
-      return prev.length !== newFonts.length ? newFonts : prev;
-    });
-  }, [customFonts, sysFonts]);
-
-  useEffect(() => {
     setCustomFonts(getFontFamilies());
-  }, [allCustomFonts, getFontFamilies]);
+  }, [allCustomFonts, folderFonts, getFontFamilies]);
 
   useEffect(() => {
     setSerifFont(viewSettings.serifFont);
@@ -210,6 +210,7 @@ const FontPanel: React.FC<SettingsPanelPanelProp> = ({ bookKey, onRegisterReset 
   useEffect(() => {
     mountAdditionalFonts(document);
   }, []);
+  useFontPreviews();
 
   useEffect(() => {
     if (isTauriAppPlatform() && appService && !appService.isAndroidApp) {
@@ -300,27 +301,15 @@ const FontPanel: React.FC<SettingsPanelPanelProp> = ({ bookKey, onRegisterReset 
     }
   };
 
-  const ignorePublisherFontsRow = (
-    family: ViewSettings['ignorePublisherFonts'][number],
-    fontLabel: string,
-  ) => (
-    <SettingsSwitchRow
-      label={
-        <>
-          {_('Ignore publisher font names')}
-          <span className='sr-only'>: {fontLabel}</span>
-        </>
-      }
-      checked={ignorePublisherFonts.includes(family)}
-      onChange={() =>
-        setIgnorePublisherFonts((families) =>
-          families.includes(family) ? families.filter((f) => f !== family) : [...families, family],
-        )
-      }
-      disabled={overrideFont}
-      data-setting-id={`settings.font.ignorePublisherFonts.${family}`}
-    />
-  );
+  // The panel's Override Book Font covers every category, so it locks these on.
+  const overrideCategory = (family: ViewSettings['ignorePublisherFonts'][number]) => ({
+    checked: overrideFont || ignorePublisherFonts.includes(family),
+    disabled: overrideFont,
+    onToggle: () =>
+      setIgnorePublisherFonts((families) =>
+        families.includes(family) ? families.filter((f) => f !== family) : [...families, family],
+      ),
+  });
 
   if (fontPanelView === 'custom-fonts') {
     return (
@@ -393,9 +382,9 @@ const FontPanel: React.FC<SettingsPanelPanelProp> = ({ bookKey, onRegisterReset 
             moreOptions={sysFonts}
             selected={serifFont}
             onSelect={setSerifFont}
+            override={overrideCategory('serif')}
             data-setting-id='settings.font.serifFont'
           />
-          {ignorePublisherFontsRow('serif', _('Serif Font'))}
           <FontFace
             family='sans-serif'
             label={_('Sans-Serif Font')}
@@ -407,9 +396,9 @@ const FontPanel: React.FC<SettingsPanelPanelProp> = ({ bookKey, onRegisterReset 
             moreOptions={sysFonts}
             selected={sansSerifFont}
             onSelect={setSansSerifFont}
+            override={overrideCategory('sans-serif')}
             data-setting-id='settings.font.sansSerifFont'
           />
-          {ignorePublisherFontsRow('sans-serif', _('Sans-Serif Font'))}
           <FontFace
             family='monospace'
             label={_('Monospace Font')}
@@ -417,9 +406,9 @@ const FontPanel: React.FC<SettingsPanelPanelProp> = ({ bookKey, onRegisterReset 
             moreOptions={sysFonts}
             selected={monospaceFont}
             onSelect={setMonospaceFont}
+            override={overrideCategory('monospace')}
             data-setting-id='settings.font.monospaceFont'
           />
-          {ignorePublisherFontsRow('monospace', _('Monospace Font'))}
         </div>
       </BoxedList>
 
@@ -432,6 +421,12 @@ const FontPanel: React.FC<SettingsPanelPanelProp> = ({ bookKey, onRegisterReset 
             selected={defaultCJKFont}
             onSelect={setDefaultCJKFont}
             data-setting-id='settings.font.cjkFont'
+          />
+          <FallbackFonts
+            fonts={fallbackFonts}
+            options={[...new Set([...customFonts, ...CJKFonts])]}
+            moreOptions={sysFonts}
+            onChange={handleFallbackFonts}
           />
         </BoxedList>
       )}

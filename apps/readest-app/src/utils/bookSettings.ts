@@ -6,6 +6,10 @@ export const BOOK_SETTINGS = [
   'proofreadRules',
   'referencePageCount',
   'xraySpoilerFree',
+  'pdfCrop',
+  'userStylesheet',
+  'userUIStylesheet',
+  'userStylesheetsUpdatedAt',
 ] as const satisfies (keyof ViewSettings)[];
 
 export const pickBookSettings = (viewSettings: Partial<ViewSettings>): Partial<ViewSettings> =>

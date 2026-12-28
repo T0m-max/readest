@@ -12,6 +12,8 @@ import React, {
 import { useDropdownContext } from '@/context/DropdownContext';
 import { useThemeStore } from '@/store/themeStore';
 import { eventDispatcher } from '@/utils/event';
+import { isPickerOpen } from '@/utils/picker';
+import { hasVisibleFocus } from '@/utils/tabFocus';
 import { Overlay } from './Overlay';
 import MenuItem from './MenuItem';
 
@@ -89,6 +91,7 @@ const Dropdown: React.FC<DropdownProps> = ({
   const isOpen = context ? context.openDropdownId === dropdownId : false;
   const containerRef = useRef<HTMLDivElement>(null);
   const detailsRef = useRef<HTMLDetailsElement>(null);
+  const toggleRef = useRef<HTMLButtonElement>(null);
   const [isFocused, setIsFocused] = useState(false);
   const navigationBarInsets = useThemeStore((s) => s.navigationBarInsets);
 
@@ -138,6 +141,13 @@ const Dropdown: React.FC<DropdownProps> = ({
       }
     }
     onToggle?.(open);
+    // The item in focus goes away with the menu. Its button takes focus first, so a dialog
+    // the item opens gives it back there. Not after a click: Space turns the page then.
+    // Last, as the reader's header hides in `onToggle` and shows again for its focus.
+    const active = document.activeElement;
+    if (!open && detailsRef.current?.contains(active) && hasVisibleFocus(active)) {
+      toggleRef.current?.focus();
+    }
   };
 
   // Escape closes an open menu wherever focus is. On the window's capture
@@ -149,6 +159,9 @@ const Dropdown: React.FC<DropdownProps> = ({
     const handleEscape = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
       if (containerRef.current?.querySelector('[data-dnd-dragging="true"]')) return;
+      // Escape in an open <select> closes its list, not the menu around it.
+      const select = e.target instanceof Element && e.target.closest('select');
+      if (select && isPickerOpen(select)) return;
       e.stopPropagation();
       setIsDropdownOpen(false);
     };
@@ -198,6 +211,7 @@ const Dropdown: React.FC<DropdownProps> = ({
       {isOpen && <Overlay onDismiss={() => setIsDropdownOpen(false)} />}
       <div className={clsx('relative', isOpen && 'z-50')}>
         <button
+          ref={toggleRef}
           tabIndex={0}
           aria-haspopup='menu'
           aria-expanded={isOpen}

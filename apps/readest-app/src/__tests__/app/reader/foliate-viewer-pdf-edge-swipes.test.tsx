@@ -46,7 +46,12 @@ vi.mock('@/store/deviceStore', () => ({
 }));
 vi.mock('@/helpers/settings', () => ({ saveSysSettings: () => {} }));
 vi.mock('@/store/customFontStore', () => ({
-  useCustomFontStore: () => ({ getLoadedFonts: () => [], getAvailableFonts: () => [] }),
+  useCustomFontStore: () => ({
+    getLoadedFonts: () => [],
+    loadUsedFonts: async () => {},
+    getAvailableFonts: () => [],
+    loadFolderFonts: async () => {},
+  }),
 }));
 vi.mock('@/context/EnvContext', () => ({
   useEnv: () => ({

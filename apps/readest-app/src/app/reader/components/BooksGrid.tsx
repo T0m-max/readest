@@ -23,6 +23,7 @@ import {
   getSpreadColumnGap,
 } from '@/utils/insets';
 import { tauriSetWindowTitle } from '@/utils/window';
+import { eventDispatcher } from '@/utils/event';
 import { useContentInsets } from '../hooks/useContentInsets';
 import { useFirstPageShown } from '../hooks/useFirstPageShown';
 import { usePageOverflow } from '../hooks/usePageOverflow';
@@ -33,7 +34,9 @@ import {
   NO_CORNERS,
 } from '../utils/footerBand';
 import { isForcedMobileLayout } from '../utils/mobileLayout';
+import { cropKey } from '../utils/pdfCrop';
 import FoliateViewer from './FoliateViewer';
+import PinnedImage, { type PinnedImageData } from './PinnedImage';
 import SectionInfo from './SectionInfo';
 import HeaderBar from './HeaderBar';
 import FooterBar from './footerbar/FooterBar';
@@ -59,6 +62,7 @@ const Annotator = dynamic(() => import('./annotator/Annotator'), { ssr: false })
 const FootnotePopup = dynamic(() => import('./FootnotePopup'), { ssr: false });
 const HintInfo = dynamic(() => import('./HintInfo'), { ssr: false });
 const ReadingStatsTracker = dynamic(() => import('./ReadingStatsTracker'), { ssr: false });
+const PDFCropOverlay = dynamic(() => import('./PDFCropOverlay'), { ssr: false });
 
 interface BooksGridProps {
   bookKeys: string[];
@@ -237,6 +241,18 @@ const BookCellInner: React.FC<BookCellProps> = ({
   // The page content (viewer + its header/footer chrome) that the pull-down
   // bookmark gesture slides as one block.
   const slideRef = useRef<HTMLDivElement | null>(null);
+  const [cropOpen, setCropOpen] = useState(false);
+  const closeCrop = useCallback(() => setCropOpen(false), []);
+  const [pinnedImage, setPinnedImage] = useState<PinnedImageData | null>(null);
+  const closePinnedImage = useCallback(() => setPinnedImage(null), []);
+
+  useEffect(() => {
+    const handleOpenCrop = (event: CustomEvent) => {
+      if (event.detail?.bookKey === bookKey) setCropOpen(true);
+    };
+    eventDispatcher.on('open-pdf-crop', handleOpenCrop);
+    return () => eventDispatcher.off('open-pdf-crop', handleOpenCrop);
+  }, [bookKey]);
 
   // Stable callback so HeaderBar doesn't see a new prop reference per
   // BooksGrid render.
@@ -310,13 +326,15 @@ const BookCellInner: React.FC<BookCellProps> = ({
             (viewSettings.trimComicMargins || viewSettings.trimPDFMargins
               ? `${viewerKey}-trim-${viewSettings.keepCoverSpread}`
               : viewerKey) +
-            (viewSettings.splitWidePages ? `-split-${!!viewSettings.webtoonMode}` : '')
+            (viewSettings.splitWidePages ? `-split-${!!viewSettings.webtoonMode}` : '') +
+            (cropKey(viewSettings.pdfCrop) ? `-crop-${cropKey(viewSettings.pdfCrop)}` : '')
           }
           bookKey={bookKey}
           bookDoc={bookDoc}
           config={config}
           gridInsets={gridInsets}
           contentInsets={contentInsets}
+          onPinImage={setPinnedImage}
         />
         {viewSettings.vertical && viewSettings.scrolled && (
           <>
@@ -408,6 +426,14 @@ const BookCellInner: React.FC<BookCellProps> = ({
           />
         )}
       </div>
+      {pinnedImage && (
+        <PinnedImage
+          bookKey={bookKey}
+          image={pinnedImage}
+          gridInsets={gridInsets}
+          onClose={closePinnedImage}
+        />
+      )}
       {firstPageShown && (
         <>
           {/* After the page chrome so it can't paint over ink near the edges. */}
@@ -438,6 +464,14 @@ const BookCellInner: React.FC<BookCellProps> = ({
         overlayInsets={isIPhoneDuo ? chromeGridInsets : gridInsets}
       />
       {firstPageShown && <ReadingStatsTracker bookKey={bookKey} />}
+      {cropOpen && book.format === 'PDF' && (
+        <PDFCropOverlay
+          bookKey={bookKey}
+          bookDoc={bookDoc}
+          gridInsets={chromeGridInsets}
+          onClose={closeCrop}
+        />
+      )}
     </div>
   );
 };

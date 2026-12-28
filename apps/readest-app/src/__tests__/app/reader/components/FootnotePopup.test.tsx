@@ -9,11 +9,13 @@
  */
 import { bookDataStoreHooks } from '@/__tests__/helpers/book-data-store-mock';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { act, render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { act, cleanup, render, screen, fireEvent, waitFor } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import type { BookDoc } from '@/libs/document';
 import { eventDispatcher } from '@/utils/event';
 import { useCustomDictionaryStore } from '@/store/customDictionaryStore';
+
+afterEach(cleanup);
 
 const BOOK_KEY = 'bookid-0';
 
@@ -38,6 +40,8 @@ const hoisted = vi.hoisted(() => ({
   setSelectionSuppressed: vi.fn(async (_req: { target: string; suppressed: boolean }) => {}),
   markXRayNames: vi.fn(),
   xrayNameAt: vi.fn((): Range | null => null),
+  loadedFonts: [] as object[],
+  loadUsedFonts: vi.fn(async (..._args: unknown[]) => {}),
 }));
 
 vi.mock('foliate-js/footnotes.js', () => {
@@ -102,7 +106,7 @@ vi.mock('@/store/vocabularyStore', async () => {
 });
 
 const bookDataState = {
-  booksData: { bookid: { config: { booknotes: [] } } },
+  booksData: { bookid: { book: { primaryLanguage: 'en' }, config: { booknotes: [] } } },
   getBookData: () => ({ book: { primaryLanguage: 'en' } }),
 };
 vi.mock('@/store/bookDataStore', () => ({
@@ -137,7 +141,10 @@ vi.mock('@/store/themeStore', () => ({
 }));
 
 vi.mock('@/store/customFontStore', () => ({
-  useCustomFontStore: () => ({ getLoadedFonts: () => [] }),
+  useCustomFontStore: () => ({
+    getLoadedFonts: () => hoisted.loadedFonts,
+    loadUsedFonts: hoisted.loadUsedFonts,
+  }),
 }));
 
 vi.mock('@/utils/style', () => ({
@@ -301,6 +308,35 @@ describe('FootnotePopup link hit area', () => {
   });
 });
 
+describe('FootnotePopup fonts', () => {
+  it('shows a note in an imported font that only the note names', async ({ onTestFinished }) => {
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        observe() {}
+        disconnect() {}
+      },
+    );
+    onTestFinished(() => {
+      vi.unstubAllGlobals();
+      hoisted.loadedFonts = [];
+    });
+    const { mountCustomFont } = await import('@/styles/fonts');
+    const font = { id: 'note', name: 'Note', path: 'Note.ttf' };
+    hoisted.loadUsedFonts.mockImplementationOnce(async () => {
+      hoisted.loadedFonts = [font];
+    });
+    await renderPopup();
+    const view = await openFootnotePopup();
+    const doc = document.implementation.createHTMLDocument();
+    await act(async () => {
+      view.dispatchEvent(new CustomEvent('load', { detail: { doc, index: 3 } }));
+    });
+    expect(hoisted.loadUsedFonts.mock.calls[0]![2]).toBe(doc);
+    expect(mountCustomFont).toHaveBeenCalledExactlyOnceWith(doc, font);
+  });
+});
+
 describe('FootnotePopup Word Lens hints', () => {
   beforeEach(() => {
     document.body.replaceChildren();
@@ -340,6 +376,27 @@ describe('FootnotePopup Word Lens hints', () => {
     });
     return doc;
   };
+
+  it('scans footnote vocabulary only with Word Lens on', async ({ onTestFinished }) => {
+    const { useVocabularyStore } = await import('@/store/vocabularyStore');
+    const { default: FootnotePopup } = await import('@/app/reader/components/FootnotePopup');
+    await setVocabulary({ learning: new Map([['tired', 'weary']]), mastered: new Set() });
+    const scans = vi.spyOn(useVocabularyStore.getState(), 'getLearningAndMastered');
+    onTestFinished(() => scans.mockRestore());
+    hoisted.wordLensEnabled = false;
+    const { rerender } = await renderPopup();
+    const view = await openFootnotePopup();
+    const doc = await loadPopupDoc(
+      view,
+      '<p>Alice was beginning to get very tired of sitting by her sister</p>',
+    );
+    expect(scans).not.toHaveBeenCalled();
+
+    hoisted.wordLensEnabled = true;
+    rerender(<FootnotePopup bookKey={BOOK_KEY} bookDoc={{} as BookDoc} />);
+    expect(scans).toHaveBeenCalledWith('en');
+    await waitFor(() => expect(doc.querySelector('.wl-gloss rt')?.textContent).toBe('weary'));
+  });
 
   it('renders existing Word Lens hints in the active footnote without downloading a pack', async () => {
     await renderPopup();

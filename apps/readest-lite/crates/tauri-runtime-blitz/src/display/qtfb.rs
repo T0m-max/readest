@@ -24,6 +24,7 @@ const SOCKET: &str = "/tmp/qtfb.sock";
 const UPDATE: u8 = 1;
 const CUSTOM_INITIALIZE: u8 = 2;
 const USER_INPUT: u8 = 4;
+const REQUEST_FULL_REFRESH: u8 = 6;
 
 /// 32 bits per pixel, R G B A in memory.
 const RGBA8888: u8 = 2;
@@ -59,6 +60,7 @@ pub(super) struct Qtfb {
     socket: OwnedFd,
     pixels: Mutex<MmapMut>,
     w: usize,
+    h: usize,
 }
 
 impl Qtfb {
@@ -106,7 +108,15 @@ impl Qtfb {
         }
         let input = socket.try_clone()?;
         let pixels = Mutex::new(pixels);
-        Ok((Self { socket, pixels, w }, input))
+        Ok((
+            Self {
+                socket,
+                pixels,
+                w,
+                h,
+            },
+            input,
+        ))
     }
 
     /// Copies a box of `rows` (the window's pixels) to AppLoad and has it refreshed.
@@ -122,6 +132,25 @@ impl Qtfb {
             &message(UPDATE, &[UPDATE_PARTIAL, x, y, w, h]),
         )?;
         Ok(())
+    }
+}
+
+/// E-ink keeps a shadow of what it showed until a full refresh, and AppLoad asks for none when a
+/// window goes: the library's covers stayed on the tablet's own screens. So the window turns white and
+/// is refreshed whole before it goes. A refresh asked for before the white is on the screen comes too
+/// early, and AppLoad drops one with its window: hence the waits, as long as timj91's port for the
+/// reMarkable found them to take on a Paper Pro.
+impl Drop for Qtfb {
+    fn drop(&mut self) {
+        self.pixels.lock().unwrap().fill(0xff);
+        let all = [UPDATE_PARTIAL, 0, 0, self.w as i32, self.h as i32];
+        for (kind, ints, ms) in [(UPDATE, &all[..], 400), (REQUEST_FULL_REFRESH, &[], 1200)] {
+            // it fails once AppLoad has closed the window
+            if send(&self.socket, &message(kind, ints)).is_err() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(ms));
+        }
     }
 }
 
@@ -168,7 +197,14 @@ fn key_name(key: i32) -> Option<&'static str> {
 /// Follows one finger, or the pen: the page takes a single pointer, so whatever touches the screen
 /// while one is down (a palm, a second finger) is left out until it lifts.
 #[derive(Default)]
-struct Pointer(Option<Held>);
+struct Pointer {
+    held: Option<Held>,
+    /// Whether the pen is down, also when the page has a finger instead.
+    pen_down: bool,
+    pen_lifted: Option<Instant>,
+    /// The touches of the hand with the pen, each with its number and place, until they lift.
+    hand: Vec<(i32, (f32, f32))>,
+}
 
 #[derive(Clone, Copy)]
 struct Held {
@@ -209,7 +245,30 @@ fn pulls_down(from: (f32, f32), to: (f32, f32)) -> bool {
 /// the page again. The pen doesn't: held still to select a word, it would make way for a palm.
 const SILENT: Duration = Duration::from_secs(1);
 
+/// A touch that lands this soon after the pen lifted is the hand with the pen: it took away the
+/// selection just made, and a slide of it with no text selected turned the page.
+const HAND: Duration = Duration::from_secs(1);
+
 impl Pointer {
+    /// Whether a touch is the hand's: it landed while the pen was down or just after, and hasn't lifted.
+    fn is_hand(&mut self, action: i32, id: i32, at: (f32, f32), now: Instant) -> bool {
+        let known = self.hand.iter().position(|h| h.0 == id);
+        let known = known.map(|i| self.hand.swap_remove(i).1);
+        let hand = match action {
+            // pressed again where it rests, or a new touch
+            0 => {
+                known == Some(at)
+                    || self.pen_down
+                    || self.pen_lifted.is_some_and(|t| now - t < HAND)
+            }
+            _ => known.is_some(),
+        };
+        if hand && action != 1 {
+            self.hand.push((id, at));
+        }
+        hand
+    }
+
     fn input(&mut self, [kind, id, x, y]: [i32; 4], now: Instant, on_input: &impl Fn(Input)) {
         // the low bits: press, release, move
         let (source, action) = (kind & !0xf, kind & 0xf);
@@ -220,7 +279,18 @@ impl Pointer {
         let (who, at) = ((source, id), (x as f32, y as f32));
         // a finger that slid off the window is reported at 0, 0
         let off = (x, y) == (0, 0);
-        match (action, &mut self.0) {
+        if source == PEN {
+            self.pen_down = action != 1;
+            if action == 1 {
+                self.pen_lifted = Some(now);
+            }
+        }
+        // the page was told of a finger it has, so it hears of its lift too
+        let held = self.held.is_some_and(|d| d.who == who);
+        if source == TOUCH && !held && self.is_hand(action, id, at, now) {
+            return;
+        }
+        match (action, &mut self.held) {
             // AppLoad 0.6.0 sends a resting finger as pressed again when another one moves
             (0, Some(d)) if d.who == who && d.at == at => d.heard = now,
             (0, d)
@@ -244,7 +314,7 @@ impl Pointer {
             }
             (1, Some(d)) if d.who == who => {
                 let held = *d;
-                self.0 = None;
+                self.held = None;
                 match held.stage {
                     Stage::Down => send(if off { held.at } else { at }, false),
                     Stage::Edge if !off && !pulls_down(held.at, at) => {
@@ -367,8 +437,8 @@ mod tests {
         assert_eq!(m[20..24], 40i32.to_ne_bytes());
     }
 
-    #[test]
-    fn a_window_shows_the_box_that_changed_and_passes_its_input_on() {
+    /// A window of 4 by 3 pixels with its input, AppLoad's end of the socket, and its shared memory.
+    fn window(number: i32) -> (Qtfb, OwnedFd, OwnedFd, String) {
         let (app, appload) = unsafe {
             let mut fds = [0; 2];
             assert_eq!(
@@ -377,7 +447,6 @@ mod tests {
             );
             fds.map(|fd| OwnedFd::from_raw_fd(fd)).into()
         };
-        let number = std::process::id() as i32;
         let shm = format!("/dev/shm/qtfb_{number}");
         std::fs::write(&shm, [255; 4 * 3 * 4]).unwrap();
         // AppLoad's answer waits in the socket for the app's first message
@@ -387,7 +456,13 @@ mod tests {
         assert_eq!(recv(&appload, &mut m).unwrap(), 24);
         assert_eq!(m, initialize(7, 4, 3));
         let (window, input) = opened.unwrap();
+        (window, input, appload, shm)
+    }
 
+    #[test]
+    fn a_window_shows_the_box_that_changed_and_passes_its_input_on() {
+        let (window, input, appload, shm) = window(std::process::id() as i32);
+        let mut m = [0; 24];
         window.put(&[9; 4 * 3 * 4], (1, 1, 3, 2)).unwrap();
         recv(&appload, &mut m).unwrap();
         let update = [4, 8, 12, 16, 20].map(|o| int(&m, o));
@@ -417,6 +492,26 @@ mod tests {
                 Input::Close
             ]
         );
+    }
+
+    // Without a full refresh of the white window, the library's covers stay as a shadow on the
+    // tablet's own screens.
+    #[test]
+    fn a_window_that_closes_goes_white_and_is_refreshed_whole() {
+        let (window, input, appload, shm) = window(-(std::process::id() as i32));
+        window.put(&[9; 4 * 3 * 4], (0, 0, 4, 3)).unwrap();
+        drop(window);
+        drop(input);
+        let shown = std::fs::read(&shm).unwrap();
+        std::fs::remove_file(&shm).unwrap();
+        assert_eq!(shown, [255; 4 * 3 * 4]);
+        let mut sent = Vec::new();
+        let mut m = [0; 24];
+        while recv(&appload, &mut m).unwrap() > 0 {
+            sent.push((m[0], [4, 8, 12, 16, 20].map(|o| int(&m, o))));
+        }
+        let all = (1, [1, 0, 0, 4, 3]);
+        assert_eq!(sent, [all, all, (6, [0; 5])]);
     }
 
     /// Not an input: two seconds pass.
@@ -478,6 +573,100 @@ mod tests {
                 (0x21, 0, 100, 220)
             ]),
             [at(100.0, 220.0, true), at(100.0, 220.0, false)]
+        );
+    }
+
+    // The hand comes down as the pen lifts from a selection, and took the selection away.
+    #[test]
+    fn a_hand_right_after_the_pen_is_left_out_until_it_lifts() {
+        assert_eq!(
+            inputs(&[
+                (0x20, 0, 100, 220),
+                (0x21, 0, 120, 220),
+                (0x10, 0, 900, 900),
+                (0x10, 1, 950, 990),
+                (0x12, 0, 850, 900),
+                (WAIT, 0, 0, 0),
+                (0x10, 1, 950, 990),
+                (0x12, 0, 800, 900),
+                (0x11, 0, 800, 900),
+                (0x11, 1, 950, 990),
+                (0x10, 0, 800, 900),
+                (0x11, 0, 800, 900)
+            ]),
+            [
+                at(100.0, 220.0, true),
+                at(120.0, 220.0, false),
+                at(800.0, 900.0, true),
+                at(800.0, 900.0, false)
+            ]
+        );
+    }
+
+    #[test]
+    fn a_hand_that_came_down_under_the_pen_stays_left_out() {
+        assert_eq!(
+            inputs(&[
+                (0x20, 0, 100, 220),
+                (0x10, 0, 900, 900),
+                (0x21, 0, 100, 220),
+                (WAIT, 0, 0, 0),
+                (0x10, 0, 900, 900),
+                (0x12, 0, 800, 900),
+                (0x11, 0, 800, 900)
+            ]),
+            [at(100.0, 220.0, true), at(100.0, 220.0, false)]
+        );
+    }
+
+    #[test]
+    fn a_finger_counts_after_a_hand_whose_release_was_lost() {
+        assert_eq!(
+            inputs(&[
+                (0x20, 0, 100, 220),
+                (0x21, 0, 100, 220),
+                (0x10, 0, 900, 900),
+                (WAIT, 0, 0, 0),
+                (0x10, 0, 500, 500),
+                (0x11, 0, 500, 500)
+            ]),
+            [
+                at(100.0, 220.0, true),
+                at(100.0, 220.0, false),
+                at(500.0, 500.0, true),
+                at(500.0, 500.0, false)
+            ]
+        );
+    }
+
+    #[test]
+    fn a_hand_under_a_pen_the_page_did_not_take_is_left_out() {
+        assert_eq!(
+            inputs(&[
+                (0x10, 1, 500, 500),
+                (0x20, 0, 100, 220),
+                (0x11, 1, 500, 500),
+                (0x10, 0, 900, 900),
+                (0x12, 0, 800, 900),
+                (0x21, 0, 100, 220),
+                (0x11, 0, 800, 900)
+            ]),
+            [at(500.0, 500.0, true), at(500.0, 500.0, false)]
+        );
+    }
+
+    // The page was told of this finger, so it has to hear of its lift.
+    #[test]
+    fn a_finger_that_was_down_before_the_pen_still_lifts() {
+        assert_eq!(
+            inputs(&[
+                (0x10, 1, 500, 500),
+                (0x20, 0, 100, 220),
+                (0x21, 0, 100, 220),
+                (0x10, 1, 500, 500),
+                (0x11, 1, 500, 500)
+            ]),
+            [at(500.0, 500.0, true), at(500.0, 500.0, false)]
         );
     }
 

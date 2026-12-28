@@ -76,21 +76,41 @@ describe('ElevenLabs in Custom TTS', () => {
     const [url, init] = fetchMock.mock.calls[0]!;
     expect(url).toBe('https://api.elevenlabs.io/v1/voices');
     expect(init.headers).toEqual({ 'xi-api-key': 'el-key' });
-    expect(voices.map((v) => [v.id, v.name, v.lang])).toEqual([
-      ['el:EXAVITQu4vr4xnSDxMaL', 'Sarah - Mature, Reassuring, Confident', 'mul'],
-      ['el:my-clone', 'My Voice', 'mul'],
+    expect(voices.map((v) => [v.id, v.name, v.lang, v.gender])).toEqual([
+      ['el:EXAVITQu4vr4xnSDxMaL', 'Sarah - Mature, Reassuring, Confident', 'mul', 'female'],
+      ['el:my-clone', 'My Voice', 'mul', undefined],
     ]);
   });
 
-  it('offers premade voices, not OpenAI’s names, when the list can’t be read', async () => {
+  it('reads female and male from labels.gender and omits other values', async () => {
+    fetchMock.mockResolvedValue(
+      Response.json({
+        voices: [
+          { voice_id: 'v1', name: 'Talia', labels: { gender: 'female' } },
+          { voice_id: 'v2', name: 'Eldrin', labels: { gender: ' Male ' } },
+          { voice_id: 'v3', name: 'Alex', labels: { gender: 'non-binary' } },
+          { voice_id: 'v4', name: 'Custom', labels: null },
+        ],
+      }),
+    );
+    const voices = await provider.getAllVoices();
+    expect(voices.map((v) => [v.id, v.gender])).toEqual([
+      ['el:v1', 'female'],
+      ['el:v2', 'male'],
+      ['el:v3', undefined],
+      ['el:v4', undefined],
+    ]);
+  });
+
+  it('offers ElevenLabs voices, not OpenAI’s names, when the list can’t be read', async () => {
     // A key without access to voices.
     fetchMock.mockResolvedValue(new Response('missing_permissions', { status: 401 }));
     const voices = await provider.getAllVoices();
     expect(voices.map((v) => [v.id, v.name])).toEqual([
-      ['el:EXAVITQu4vr4xnSDxMaL', 'Sarah - Mature, Reassuring, Confident'],
-      ['el:JBFqnCBsd6RMkjVDRZzb', 'George - Warm, Captivating Storyteller'],
-      ['el:Xb7hH8MSUJpSbSDYk0k2', 'Alice - Clear, Engaging Educator'],
-      ['el:nPczCjzI2devNBz1zQrb', 'Brian - Deep, Resonant and Comforting'],
+      ['el:OZ0L6eISlOejga3XjDFt', 'Talia - Warm Soft Guide'],
+      ['el:6WwXjDDEMyNmFG95zycZ', 'Eldrin - Crisp British Baritone'],
+      ['el:BFd5oBc2DDna33pSi4Gf', 'Alicia - Polished Global Anchor'],
+      ['el:8dEUmyPMdDdK91vboYih', 'Sawyer - Midnight Storyteller'],
     ]);
   });
 

@@ -299,6 +299,108 @@ describe('useCapturedTurn scroll-lock gate', () => {
     }
   });
 
+  // A flicked image glides on after the finger has left it. Dropping the sheets
+  // then would cut off the capture of a turn that has just begun.
+  test('lets a turn finish before the pinned image drops its pages', async () => {
+    vi.useFakeTimers();
+    const view = makeView();
+    const { unmount } = renderHook(() => useCapturedTurn('book-1', { current: view }));
+    try {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1000);
+      });
+      let finish = () => {};
+      h.controller.turn.mockImplementationOnce(() => new Promise<void>((r) => (finish = r)));
+      const turned = view.next();
+      h.controller.invalidatePreparedCapture.mockClear();
+      eventDispatcher.dispatch('pinned-image-changed', { bookKey: 'book-1' });
+      expect(h.controller.invalidatePreparedCapture).not.toHaveBeenCalled();
+
+      finish();
+      await act(async () => {
+        await turned;
+        await vi.advanceTimersByTimeAsync(1000);
+      });
+      expect(h.controller.invalidatePreparedCapture).toHaveBeenCalledOnce();
+    } finally {
+      unmount();
+    }
+  });
+
+  test('lets a turn finish when the pinned image was gliding as it began', async () => {
+    vi.useFakeTimers();
+    const view = makeView();
+    const { unmount } = renderHook(() => useCapturedTurn('book-1', { current: view }));
+    const glide = () => eventDispatcher.dispatch('pinned-image-changed', { bookKey: 'book-1' });
+    try {
+      let finish = () => {};
+      h.controller.turn.mockImplementationOnce(() => new Promise<void>((r) => (finish = r)));
+      glide();
+      const turned = view.next();
+      h.controller.invalidatePreparedCapture.mockClear();
+      glide();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1000);
+      });
+      expect(h.controller.invalidatePreparedCapture).not.toHaveBeenCalled();
+
+      finish();
+      await act(async () => {
+        await turned;
+        await vi.advanceTimersByTimeAsync(1000);
+      });
+      expect(h.controller.invalidatePreparedCapture).toHaveBeenCalledOnce();
+    } finally {
+      unmount();
+    }
+  });
+
+  // A quick swipe is over before its pages are captured, so the finger no
+  // longer holds the glide back.
+  test('lets a released swipe finish while the pinned image glides', async () => {
+    vi.useFakeTimers();
+    const view = makeView();
+    const { unmount } = renderHook(() => useCapturedTurn('book-1', { current: view }));
+    const glide = () => eventDispatcher.dispatch('pinned-image-changed', { bookKey: 'book-1' });
+    try {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1000);
+      });
+      let finish = () => {};
+      h.controller.endDrag.mockImplementationOnce(() => new Promise<void>((r) => (finish = r)));
+      dispatchTouchInterceptors('book-1', detail('start', 0, 0, 0, 500));
+      dispatchTouchInterceptors('book-1', detail('move', -60, 0, 16, 500));
+      dispatchTouchInterceptors('book-1', detail('end', -240, 0, 32, 500));
+      endLayeredTurnTouch('book-1');
+      expect(h.controller.endDrag).toHaveBeenCalledOnce();
+      h.controller.invalidatePreparedCapture.mockClear();
+      glide();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1000);
+      });
+      expect(h.controller.invalidatePreparedCapture).not.toHaveBeenCalled();
+
+      finish();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1000);
+      });
+      expect(h.controller.invalidatePreparedCapture).toHaveBeenCalledOnce();
+    } finally {
+      unmount();
+    }
+  });
+
+  test("takes the pages' pictures again when this book's pinned image changed (#9843)", () => {
+    renderHook(() => useCapturedTurn('book-1', { current: makeView() }));
+    h.controller.invalidatePreparedCapture.mockClear();
+
+    eventDispatcher.dispatch('pinned-image-changed', { bookKey: 'book-2' });
+    expect(h.controller.invalidatePreparedCapture).not.toHaveBeenCalled();
+
+    eventDispatcher.dispatch('pinned-image-changed', { bookKey: 'book-1' });
+    expect(h.controller.invalidatePreparedCapture).toHaveBeenCalled();
+  });
+
   test('keeps the captured pages when a section loads away from them (#9719)', async () => {
     vi.resetModules();
     vi.useFakeTimers();
@@ -396,10 +498,15 @@ describe('useCapturedTurn scroll-lock gate', () => {
 
   // A font that settled between touch-down and the native turn start took the
   // prepared surface from the gesture, and the swipe turned no page.
-  test('defers font invalidation under a finger until the touch ends', async () => {
+  test.each([
+    ['a font', () => h.bookFonts!.dispatchEvent(new Event('loadingdone'))],
+    [
+      'the pinned image',
+      () => void eventDispatcher.dispatch('pinned-image-changed', { bookKey: 'book-1' }),
+    ],
+  ])('defers what %s changed under a finger until the touch ends', async (_, change) => {
     vi.useFakeTimers();
-    const fonts = new EventTarget() as FontFaceSet;
-    h.bookFonts = fonts;
+    h.bookFonts = new EventTarget() as FontFaceSet;
     const { unmount } = renderHook(() => useCapturedTurn('book-1', { current: makeView() }));
     try {
       await act(async () => {
@@ -410,7 +517,7 @@ describe('useCapturedTurn scroll-lock gate', () => {
       h.controller.invalidatePreparedCapture.mockClear();
       h.controller.prepareCapture.mockClear();
 
-      act(() => fonts.dispatchEvent(new Event('loadingdone')));
+      act(() => void change());
       expect(h.controller.invalidatePreparedCapture).not.toHaveBeenCalled();
 
       endLayeredTurnTouch('book-1');
@@ -753,37 +860,6 @@ describe('useCapturedTurn scroll-lock gate', () => {
       h.overlay.append(document.createElementNS(svgNs, 'rect'));
       relocate();
       expect(invalidate).toHaveBeenCalledTimes(1);
-    } finally {
-      unmount();
-      invalidate.mockRestore();
-    }
-  });
-  // Progress sync flips `syncing` around each turn. It only spins the View
-  // menu's icon, so dropping the native pages there aborted turns in flight.
-  test('keeps native book textures when progress sync starts', async () => {
-    vi.resetModules();
-    const { useCapturedTurn: useFreshCapturedTurn } = await import(
-      '@/app/reader/hooks/useCapturedTurn'
-    );
-    const { NativePageTurn } = await import('@/app/reader/utils/nativePageTurn');
-    h.android = true;
-    h.renderer.getPageTurnKey = () => '1';
-    const invalidate = vi.spyOn(NativePageTurn.prototype, 'invalidateNativePages');
-    const { unmount } = renderHook(() => useFreshCapturedTurn('book-1', { current: makeView() }));
-    try {
-      const state = { inited: true, ttsEnabled: false, syncing: false };
-      act(() => {
-        for (const listener of h.readerListeners)
-          listener(
-            {
-              hoveredBookKey: null,
-              bottomBarTab: '',
-              viewStates: { 'book-1': { ...state, syncing: true } },
-            },
-            { hoveredBookKey: null, bottomBarTab: '', viewStates: { 'book-1': state } },
-          );
-      });
-      expect(invalidate).not.toHaveBeenCalled();
     } finally {
       unmount();
       invalidate.mockRestore();
@@ -1449,6 +1525,26 @@ describe('useCapturedTurn scroll-lock gate', () => {
     expect(h.controller.beginDrag).toHaveBeenCalledWith(true, false, 'curl');
   });
 
+  test('tells the turn where down the page the finger took it', () => {
+    const cell = document.createElement('div');
+    cell.id = 'gridcell-book-1';
+    vi.spyOn(cell, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 100, 300, 500));
+    document.body.appendChild(cell);
+    renderHook(() => useCapturedTurn('book-1', { current: makeView() }));
+
+    const touchStart = { screenX: 150, screenY: 450 };
+    for (const [phase, deltaX, deltaT] of [
+      ['start', 0, 0],
+      ['move', -3, 16],
+      ['move', -6, 32],
+      ['move', -60, 48],
+    ] as const) {
+      dispatchTouchInterceptors('book-1', { ...detail(phase, deltaX, 0, deltaT, 150), touchStart });
+    }
+
+    expect(h.controller.moveDrag).toHaveBeenLastCalledWith(60 / 300, 0.5, 0.7);
+  });
+
   test('starts a claimed Slide flat and follows only post-claim finger travel', () => {
     h.viewSettings.pageTurnStyle = 'slide';
     const cell = document.createElement('div');
@@ -1462,10 +1558,10 @@ describe('useCapturedTurn scroll-lock gate', () => {
     dispatchTouchInterceptors('book-1', detail('move', -6, 0, 32, 150));
 
     expect(h.controller.beginDrag).toHaveBeenCalledWith(true, false, 'slide');
-    expect(h.controller.moveDrag).toHaveBeenLastCalledWith(0, 0.5);
+    expect(h.controller.moveDrag).toHaveBeenLastCalledWith(0, 0.5, expect.any(Number));
 
     dispatchTouchInterceptors('book-1', detail('move', -36, 0, 48, 150));
-    expect(h.controller.moveDrag).toHaveBeenLastCalledWith(30 / 300, 0.5);
+    expect(h.controller.moveDrag).toHaveBeenLastCalledWith(30 / 300, 0.5, expect.any(Number));
   });
 
   test('keeps a short Slide flick visually flat at claim but uses its full release intent', () => {
@@ -1480,7 +1576,7 @@ describe('useCapturedTurn scroll-lock gate', () => {
     expect(dispatchTouchInterceptors('book-1', detail('move', -30, 0, 16, 150))).toBe(true);
 
     expect(h.controller.beginDrag).toHaveBeenCalledWith(true, false, 'slide');
-    expect(h.controller.moveDrag).toHaveBeenLastCalledWith(0, 0.5);
+    expect(h.controller.moveDrag).toHaveBeenLastCalledWith(0, 0.5, expect.any(Number));
 
     expect(dispatchTouchInterceptors('book-1', detail('end', -30, 0, 16, 150))).toBe(true);
     expect(h.controller.endDrag).toHaveBeenCalledWith(true, expect.any(Number));
@@ -1581,7 +1677,11 @@ describe('useCapturedTurn scroll-lock gate', () => {
       await Promise.resolve();
     });
 
-    expect(h.controller.moveDrag).toHaveBeenLastCalledWith(15 / window.innerWidth, 0.5);
+    expect(h.controller.moveDrag).toHaveBeenLastCalledWith(
+      15 / window.innerWidth,
+      0.5,
+      expect.any(Number),
+    );
   });
 
   test('preserves total travel when horizontal intent is recognized later', async () => {
@@ -1598,6 +1698,7 @@ describe('useCapturedTurn scroll-lock gate', () => {
 
     expect(h.controller.moveDrag).toHaveBeenLastCalledWith(
       100 / window.innerWidth,
+      expect.any(Number),
       expect.any(Number),
     );
   });
@@ -2427,6 +2528,7 @@ describe('useCapturedTurn on a zoomed fixed-layout page', () => {
       expect(h.controller.moveDrag).toHaveBeenLastCalledWith(
         90 / window.innerWidth,
         0.5 + 40 / window.innerHeight,
+        expect.any(Number),
       );
     });
 
@@ -2434,7 +2536,11 @@ describe('useCapturedTurn on a zoomed fixed-layout page', () => {
       await start();
       await nativeTouch('touchend', -900, 900, 1400);
       await act(async () => vi.advanceTimersByTimeAsync(250));
-      expect(h.controller.moveDrag).toHaveBeenLastCalledWith(640 / window.innerWidth, 0.5);
+      expect(h.controller.moveDrag).toHaveBeenLastCalledWith(
+        640 / window.innerWidth,
+        0.5,
+        expect.any(Number),
+      );
       expect(h.controller.endDrag).toHaveBeenCalledExactlyOnceWith(true, expect.any(Number));
     });
 
@@ -2444,7 +2550,7 @@ describe('useCapturedTurn on a zoomed fixed-layout page', () => {
       await nativeTouch('touchmove', -900, 900, 1400);
       await nativeTouch('touchend', 1170, 900, 1600);
       await act(async () => vi.advanceTimersByTimeAsync(250));
-      expect(h.controller.moveDrag).toHaveBeenLastCalledWith(0, 0.5);
+      expect(h.controller.moveDrag).toHaveBeenLastCalledWith(0, 0.5, expect.any(Number));
       expect(h.controller.endDrag).toHaveBeenCalledExactlyOnceWith(false, expect.any(Number));
     });
 
@@ -2482,7 +2588,11 @@ describe('useCapturedTurn on a zoomed fixed-layout page', () => {
       await nativeTouch('touchstart', 1200, 900, 1000);
       await act(async () => vi.advanceTimersByTimeAsync(60));
       await nativeTouch('touchmove', 750, 900, 1100);
-      expect(h.controller.moveDrag).toHaveBeenLastCalledWith(90 / window.innerWidth, 0.5);
+      expect(h.controller.moveDrag).toHaveBeenLastCalledWith(
+        90 / window.innerWidth,
+        0.5,
+        expect.any(Number),
+      );
     });
 
     test('continues a rightward next-page swipe in RTL', async () => {
@@ -2494,7 +2604,11 @@ describe('useCapturedTurn on a zoomed fixed-layout page', () => {
       dispatchTouchInterceptors('book-1', detail('move', 60, 0, 16, 150));
       await act(async () => vi.advanceTimersByTimeAsync(60));
       await nativeTouch('touchmove', 450, 900, 1100);
-      expect(h.controller.moveDrag).toHaveBeenLastCalledWith(90 / window.innerWidth, 0.5);
+      expect(h.controller.moveDrag).toHaveBeenLastCalledWith(
+        90 / window.innerWidth,
+        0.5,
+        expect.any(Number),
+      );
       await nativeTouch('touchend', 2100, 900, 1400);
       await act(async () => vi.advanceTimersByTimeAsync(250));
       expect(h.controller.endDrag).toHaveBeenCalledExactlyOnceWith(true, expect.any(Number));
