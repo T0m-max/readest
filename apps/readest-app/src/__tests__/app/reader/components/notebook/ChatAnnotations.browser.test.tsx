@@ -153,7 +153,15 @@ it('keeps the quote buttons visible on a phone and sends a Reedy follow-up once 
   expect(onSend).not.toHaveBeenCalled();
   fireEvent.click(send);
   expect(screen.queryByRole('dialog')).toBeNull();
-  expect(onSend).toHaveBeenCalledExactlyOnceWith('请举例', true);
+  expect(onSend).toHaveBeenCalledExactlyOnceWith(
+    '',
+    true,
+    expect.objectContaining({
+      comment: '如何理解？',
+      text: '知是行之始',
+    }),
+  );
+  expect(screen.getByRole<HTMLTextAreaElement>('textbox').value).toBe('请举例');
   rerender(assistant(false));
   expect(onSend).toHaveBeenCalledTimes(1);
 });
@@ -183,6 +191,170 @@ it('inserts a newline at the selection and sends only on a fresh Enter outside I
   expect(onAbort).not.toHaveBeenCalled();
   fireEvent.keyDown(input, { key: 'Escape' });
   expect(onAbort).toHaveBeenCalledTimes(1);
+});
+
+const selection: ChatAnnotation = {
+  id: 'quote',
+  text: '知是行之始',
+  before: '',
+  after: '',
+  comment: '',
+  scope: 'smart',
+  source: { kind: 'book', bookHash: 'test', cfi: 'cfi', section: 0, chapter: 'One' },
+};
+
+it('recovers a dismissed question and scope only for the matching selection until cancelled or saved', () => {
+  const ua = vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('iPad');
+  const save = vi.fn();
+  const open = (address: string, id: string, cfi = 'cfi') => {
+    const note = { ...selection, id, source: { ...selection.source, cfi } };
+    const { unmount } = render(
+      <QuoteEditor
+        address={address}
+        pending={{ note, rect: new DOMRect(8, 8, 55, 20) }}
+        onClose={() => unmount()}
+        onSave={save}
+      />,
+    );
+    const input = screen.getByRole<HTMLTextAreaElement>('textbox');
+    const scope = screen.getByRole<HTMLSelectElement>('combobox');
+    const dismiss = () => {
+      const backdrop = screen.getByRole('dialog').parentElement!;
+      fireEvent.pointerDown(backdrop, { pointerType: 'touch' });
+      fireEvent.click(backdrop);
+      expect(screen.queryByRole('dialog')).toBeNull();
+    };
+    return { input, scope, dismiss, unmount };
+  };
+  try {
+    const first = open('book/a', 'q1');
+    fireEvent.change(first.input, { target: { value: '请解释这句话' } });
+    fireEvent.change(first.scope, { target: { value: 'sentence' } });
+    first.dismiss();
+    const other = open('book/b', 'q1');
+    expect(other.input.value).toBe('');
+    other.unmount();
+    const elsewhere = open('book/a', 'q2', 'other-cfi');
+    expect(elsewhere.input.value).toBe('');
+    elsewhere.unmount();
+    const restored = open('book/a', 'q3');
+    expect(restored.input.value).toBe('请解释这句话');
+    expect(restored.scope.value).toBe('sentence');
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    const fresh = open('book/a', 'q4');
+    expect(fresh.input.value).toBe('');
+    expect(save).not.toHaveBeenCalled();
+    fireEvent.change(fresh.input, { target: { value: '请举例' } });
+    fresh.dismiss();
+    open('book/a', 'q5');
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+    expect(save).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ comment: '请举例', id: 'q5' }),
+      true,
+    );
+    expect(open('book/a', 'q6').input.value).toBe('');
+  } finally {
+    ua.mockRestore();
+  }
+});
+
+it('lets Pencil drag across formatted answer text and ask in place without disturbing links', async () => {
+  await page.viewport(820, 880);
+  const ua = vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('iPad');
+  try {
+    render(
+      <ChatScope bookKey='pencil' agent={false}>
+        <QuoteText id='reply' speaker='assistant'>
+          <p style={{ padding: '180px 20px 0', fontSize: '22px' }}>
+            <a href='#link'>Link</a> <b>Reading</b> <i>together</i>
+          </p>
+        </QuoteText>
+        <MessageSelection />
+        <QuoteCards />
+      </ChatScope>,
+    );
+    const start = screen.getByText('Reading');
+    const end = screen.getByText('together');
+    const a = start.getBoundingClientRect(),
+      b = end.getBoundingClientRect();
+    const pt = (clientX: number, pointerId = 4) => ({
+      pointerType: 'pen',
+      pointerId,
+      button: 0,
+      clientX,
+      clientY: b.top + b.height / 2,
+    });
+    fireEvent.pointerDown(screen.getByText('Link'), pt(a.left));
+    fireEvent.pointerMove(end, pt(b.right - 1));
+    fireEvent.pointerUp(end, pt(b.right - 1));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    fireEvent.pointerDown(start, pt(a.left + 1));
+    fireEvent.pointerMove(end, pt(b.right - 1));
+    fireEvent.pointerCancel(end, pt(b.right - 1));
+    expect(document.getSelection()?.isCollapsed).toBe(true);
+    expect(screen.queryByRole('dialog')).toBeNull();
+    fireEvent.pointerDown(start, pt(a.left + 1));
+    fireEvent.pointerMove(end, pt(b.right - 1));
+    fireEvent.pointerDown(end, { ...pt(b.right - 1, 7), pointerType: 'touch' });
+    fireEvent.pointerUp(end, pt(b.right - 1));
+    const dialog = await screen.findByRole('dialog');
+    expect(dialog.querySelector('blockquote')?.textContent).toBe('Reading together');
+    const rect = screen.getByRole('textbox').getBoundingClientRect();
+    expect(rect.top).toBeLessThan(b.top + b.height / 2);
+    expect(rect.bottom).toBeGreaterThan(b.top + b.height / 2);
+    fireEvent.click(screen.getByRole('button', { name: 'Add to chat' }));
+    for (const name of ['Go to source', 'Remove quote']) {
+      const box = screen.getByRole('button', { name }).getBoundingClientRect();
+      expect(Math.min(box.width, box.height)).toBeGreaterThanOrEqual(44);
+    }
+  } finally {
+    ua.mockRestore();
+  }
+});
+
+it.each([
+  'ltr',
+  'rtl',
+])('keeps the writing surface at edge releases in %s Split View', async (dir) => {
+  await page.viewport(506, 880);
+  const ua = vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('iPad');
+  const previous = document.body.dir;
+  document.body.dir = dir;
+  try {
+    for (const point of [
+      { x: 256, y: 816 },
+      { x: 486, y: 480 },
+      { x: 360, y: 28 },
+      { x: 482, y: 812 },
+      { x: 110, y: 17 },
+      { x: 238, y: 862 },
+    ]) {
+      const { unmount } = render(
+        <QuoteEditor
+          pending={{ note: selection, rect: new DOMRect(15, 8, 75, 20), pencilPoint: point }}
+          onClose={vi.fn()}
+          onSave={vi.fn()}
+        />,
+      );
+      const input = screen.getByRole('textbox');
+      expect(document.elementFromPoint(point.x, point.y), JSON.stringify(point)).toBe(input);
+      for (const button of screen.getAllByRole('button')) {
+        const box = button.getBoundingClientRect();
+        expect(Math.min(box.width, box.height)).toBeGreaterThanOrEqual(44);
+      }
+      expect(screen.getByRole('combobox').getBoundingClientRect().height).toBeGreaterThanOrEqual(
+        44,
+      );
+      const rect = screen.getByRole('dialog').getBoundingClientRect();
+      expect(rect.left).toBeGreaterThanOrEqual(0);
+      expect(rect.right).toBeLessThanOrEqual(506);
+      expect(rect.bottom).toBeLessThanOrEqual(880);
+      unmount();
+    }
+  } finally {
+    document.body.dir = previous;
+    ua.mockRestore();
+  }
 });
 
 it('places the iPad writing field under the Pencil tip and clamps the dialog after resize', async () => {

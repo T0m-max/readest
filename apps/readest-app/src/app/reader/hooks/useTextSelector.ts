@@ -920,6 +920,8 @@ export const useTextSelector = (
   };
 
   const handlePointerDown = (doc: Document, index: number, ev: PointerEvent) => {
+    // A finger can be primary for touch even while the Pencil owns the drag.
+    if (pencilDrag.current && ev.pointerType === 'touch') return;
     finishPencilDrag(true);
     navigatedSelectionRef.current = false;
     beginSelectionDrag();
@@ -1513,6 +1515,7 @@ export const useTextSelector = (
   };
 
   const handleTouchStart = () => {
+    if (pencilDrag.current) return;
     clearLookupPreview();
     lastPointerType.current = 'touch';
     isTouchStarted.current = true;
@@ -1533,6 +1536,7 @@ export const useTextSelector = (
   // while the finger was down (see handleSelectionchange): the selection state
   // updates once, so the annotation popup appears once, at the release.
   const handleTouchEnd = () => {
+    if (pencilDrag.current) return;
     clearLookupPreview();
     isTouchStarted.current = false;
     isPointerDown.current = false;
@@ -1562,7 +1566,15 @@ export const useTextSelector = (
     }
   };
 
-  const handleTouchCancel = () => {
+  const handleTouchCancel = (ev?: TouchEvent) => {
+    if (
+      pencilDrag.current &&
+      ev &&
+      Array.from(ev.changedTouches).every(
+        (touch) => (touch as Touch & { touchType?: string }).touchType === 'direct',
+      )
+    )
+      return;
     finishPencilDrag(true);
     clearLookupPreview();
     isTouchStarted.current = false;

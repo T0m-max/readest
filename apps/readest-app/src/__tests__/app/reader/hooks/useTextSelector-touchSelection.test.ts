@@ -181,6 +181,31 @@ describe('Apple Pencil in the book iframe', () => {
       expect.objectContaining({ text: '是行之始', pencilPoint: { x: to, y: 10 } }),
     );
   });
+  test('keeps the Pencil anchor when a second contact lands and lifts or cancels', async () => {
+    const { result, setSelection } = setup(async (r) => r.toString());
+    const api = result.current;
+    const finger = Object.assign(pointer(80, 'touch'), { pointerId: 12 });
+    api.handlePointerDown(page, 0, pointer(10));
+    api.handlePointerMove(page, 0, pointer(40));
+    api.handlePointerDown(page, 0, finger);
+    api.handleTouchStart();
+    await api.handlePointerUp(page, 0, finger);
+    api.handleTouchEnd();
+    expect(page.getSelection()?.toString()).toBe('是行之');
+    api.handlePointerDown(page, 0, finger);
+    api.handlePointerCancel(page, 0, finger);
+    api.handleTouchCancel(
+      Object.assign(new Event('touchcancel'), {
+        changedTouches: [{ touchType: 'direct' }],
+        touches: [{ touchType: 'stylus' }],
+      }) as unknown as TouchEvent,
+    );
+    api.handlePointerMove(page, 0, pointer(50));
+    await api.handlePointerUp(page, 0, pointer(50));
+    expect(setSelection).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ text: '是行之始' }),
+    );
+  });
   test('claims only stylus moves on text and releases the swipe handler on lift', async () => {
     const { result, setSelection } = setup();
     const api = result.current;

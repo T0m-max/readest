@@ -122,7 +122,7 @@ afterEach(() => {
 // Enter sends only once the composer has re-rendered with the typed text. The
 // runtime's first history load can remount the message box after typing, and a
 // key on the detached one never reaches React, so each step finds it anew.
-const messageBox = () => screen.getByPlaceholderText('Ask about this book...');
+const messageBox = () => screen.getByPlaceholderText<HTMLTextAreaElement>('Ask about this book...');
 const send = async (text: string) => {
   fireEvent.change(messageBox(), { target: { value: text } });
   await waitFor(() => expect(messageBox().closest('form')?.dataset['empty']).toBe('false'));
@@ -180,7 +180,7 @@ it('sends a book comment from a draft with no index or main question, and saves 
   );
   expect(chat.indexBook).not.toHaveBeenCalled();
 });
-it('sends from the quote popup once when it opens an unindexed chat with an earlier draft', async () => {
+it('sends just the popup selection once and leaves earlier quotes in the unindexed chat', async () => {
   book.indexed = false;
   chat.activeConversationId = null;
   const note = {
@@ -231,9 +231,65 @@ it('sends from the quote popup once when it opens an unindexed chat with an earl
   expect(chat.run).toHaveBeenCalledTimes(1);
   expect(chat.indexBook).not.toHaveBeenCalled();
   expect(chat.addMessage.mock.calls[0]?.[0]).toMatchObject({
-    annotations: [{ text: '知是行之始' }, { ...note, comment: '比较这两句', scope: 'paragraph' }],
+    annotations: [{ ...note, comment: '比较这两句', scope: 'paragraph' }],
   });
-  expect(screen.queryByRole('button', { name: 'Remove quote' })).toBeNull();
+  expect(screen.getAllByRole('button', { name: 'Remove quote' })).toHaveLength(1);
+  expect(screen.getByText('知是行之始')).toBeTruthy();
+});
+
+it('keeps an unsent question through the first direct send and sends it separately on Enter', async () => {
+  chat.activeConversationId = null;
+  function Reader() {
+    const draft = useBookDraft('book-fresh', false);
+    return (
+      <>
+        <AIAssistant bookKey='book-fresh' />
+        <button
+          onClick={() =>
+            draft.save(
+              {
+                id: 'fresh',
+                text: '知行合一',
+                comment: '解释这句话',
+                scope: 'smart',
+                before: '',
+                after: '',
+                source: {
+                  kind: 'book',
+                  bookHash: 'book',
+                  section: 6,
+                  cfi: 'loc',
+                  chapter: '徐爱录',
+                },
+              },
+              true,
+            )
+          }
+        >
+          Ask
+        </button>
+      </>
+    );
+  }
+  render(<Reader />);
+  await screen.findByPlaceholderText('Ask about this book...');
+  fireEvent.change(messageBox(), { target: { value: '尚未写完的问题' } });
+  fireEvent.click(screen.getByText('Ask'));
+  await screen.findByText('Ready to read');
+  expect(chat.addMessage.mock.calls[0]?.[0]).toMatchObject({
+    content: '',
+    annotations: [{ comment: '解释这句话' }],
+  });
+  expect(messageBox().value).toBe('尚未写完的问题');
+  fireEvent.keyDown(messageBox(), { key: 'Enter' });
+  await waitFor(() => expect(chat.run).toHaveBeenCalledTimes(2));
+  await waitFor(() =>
+    expect(
+      chat.addMessage.mock.calls.some(
+        ([m]) => m.content === '尚未写完的问题' && !m.annotations?.length,
+      ),
+    ).toBe(true),
+  );
 });
 
 it('keeps the quote as a draft if the reader closes before its chat can mount', async () => {
@@ -362,7 +418,7 @@ it('restores an unindexed thread and follows the original runtime id after stora
 it.each([
   'Add to chat',
   'Send',
-])('quotes selected AI text and keeps the current question with %s', async (action) => {
+])('includes composer text only when sending from the composer (%s)', async (action) => {
   chat.messages = [
     {
       id: 's1',
@@ -395,12 +451,13 @@ it.each([
   expect(chat.run).toHaveBeenCalledTimes(1);
   await waitFor(() =>
     expect(chat.addMessage.mock.calls[0]?.[0]).toMatchObject({
-      content: 'Explain',
+      content: action === 'Send' ? '' : 'Explain',
       annotations: [
         { text: 'violet', comment: 'Why purple?', source: { role: 'assistant', messageId: 's1' } },
       ],
     }),
   );
+  expect(messageBox().value).toBe(action === 'Send' ? 'Explain' : '');
 });
 
 it.each([

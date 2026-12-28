@@ -1059,8 +1059,8 @@ const Annotator: React.FC<{ bookKey: string; contentInsets: Insets; gridInsets?:
       restoreToolbar();
     });
     if (!appService?.isIOSApp && !appService?.isAndroidApp) {
-      detail.doc?.addEventListener('touchcancel', () => {
-        handleTouchCancel();
+      detail.doc?.addEventListener('touchcancel', (event: TouchEvent) => {
+        handleTouchCancel(event);
         restoreToolbar();
       });
     }
@@ -3405,6 +3405,7 @@ const Annotator: React.FC<{ bookKey: string; contentInsets: Insets; gridInsets?:
         })}
       {pendingQuote && (
         <QuoteEditor
+          address={draft.address}
           pending={pendingQuote}
           busy={draft.busy}
           onSave={(note, send) => {

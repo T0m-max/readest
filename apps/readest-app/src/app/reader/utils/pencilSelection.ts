@@ -4,7 +4,7 @@ import { getCaretPosition, isTextAtPoint } from './crossDocSelection';
 
 // WebKit reports the Pencil as a pen, but doesn't reliably create a native
 // selection when it drags. Anchor in the book document, in iframe coordinates.
-export function beginPencilSelection(doc: Document, down: PointerEvent) {
+export function beginPencilSelection(doc: Document, down: PointerEvent, boundary?: HTMLElement) {
   if (down.pointerType !== 'pen' || down.button !== 0 || down.defaultPrevented || !isIPad())
     return null;
   const target = down.target as HTMLElement | null;
@@ -20,7 +20,7 @@ export function beginPencilSelection(doc: Document, down: PointerEvent) {
   if (!isTextAtPoint(doc, x, y)) return null;
   const pdf = getPdfCaretPosition(doc, x, y);
   const anchor = pdf ?? getCaretPosition(doc, x, y);
-  if (!anchor) return null;
+  if (!anchor || (boundary && !boundary.contains(anchor.node))) return null;
 
   // Claim only the stylus move, before the paginator and Safari can pan.
   // Keep taps, normal finger selection and multi-touch zoom native.
@@ -44,6 +44,7 @@ export function beginPencilSelection(doc: Document, down: PointerEvent) {
         : getCaretPosition(doc, clientX, clientY);
       const sel = doc.getSelection();
       if (!caret || !sel || !anchor.node.isConnected) return;
+      if (boundary && !boundary.contains(caret.node)) return;
       this.moved = true;
       sel.setBaseAndExtent(anchor.node, anchor.offset, caret.node, caret.offset);
     },

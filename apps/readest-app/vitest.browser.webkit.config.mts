@@ -15,6 +15,8 @@ export default defineConfig({
   test: {
     ...base.test,
     include: [
+      // iPad Pencil drags and the writing field depend on WebKit caret hit testing.
+      'src/__tests__/app/reader/components/notebook/ChatAnnotations.browser.test.tsx',
       'src/__tests__/document/paginator-image-page-fits.browser.test.ts',
       'src/__tests__/app/user/gift-card-layout.browser.test.tsx',
       // WebKit kept drawing a replaced filter after a theme change (#7981)
